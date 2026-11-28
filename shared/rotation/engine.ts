@@ -670,3 +670,72 @@ export function scoreCandidate(
     side = (m.distZ ?? 0) > 0 ? "SHORT" : "LONG";
   }
   let pSide = side === "LONG" ? m.pUp : 1 - m.pUp;
+  const analysis = m.analysis;
+  const regime = analysis?.regime ?? "TRANSITION";
+  const mtfAgreement = clamp(analysis?.mtfAgreement ?? 0, 0, 1);
+  const volatilityRatio = Math.max(0, analysis?.volatilityRatio ?? 1);
+  const regimeConfidence = clamp(analysis?.regimeConfidence ?? 0.5, 0, 1);
+  const forecastSigma = Math.max(analysis?.forecastSigma ?? m.sigma, 1e-9);
+  const cusumSignal = analysis?.cusumSignal ?? 0;
+  const changePointProbability = clamp(analysis?.changePointProbability ?? 0, 0, 1);
+  const expectedRegimeMinutes = Math.max(0, analysis?.expectedRegimeMinutes ?? params.timeStopMin);
+
+  // Use the larger of the configured minimum stop and the volatility-scaled
+  // distance. Keep the stop bounded so malformed market inputs cannot create
+  // unbounded position sizing or target distances.
+  const tauMin = clamp(params.timeStopMin, 3, 240);
+  const baseSigma = Math.max(m.sigma, forecastSigma, 1e-9);
+  const slDist = clamp(Math.max(params.slPct / 100, baseSigma * Math.sqrt(tauMin) * 1.5), 0.001, 0.05);
+  const regimeTargetFactor =
+    regime === "TRENDING" ? 1.15 :
+    regime === "RANGING" ? 0.85 :
+    regime === "HIGH_VOL" ? 0.75 : 0.9;
+  const tpDist = clamp(slDist * params.tpR * regimeTargetFactor, slDist * 0.5, 0.25);
+
+  // Convert directional confidence into a barrier-hit probability. The
+  // driftless baseline is tilted by the model's directional odds.
+  const baseline = slDist / (slDist + tpDist);
+  const directional = clamp(pSide, 0.01, 0.99);
+  const pTP = clamp(sigmoid(logit(clamp(baseline, 0.01, 0.99)) +
+    0.5 * logit(directional) + 0.5 * analysis?.mtfBias! * mtfAgreement), 0.01, 0.99);
+
+  const conformalDirectionAgrees = m.conformalSetSize === undefined ||
+    (m.conformalSetSize === 1 &&
+      (side === "LONG" ? m.conformalIncludeUp === true : m.conformalIncludeDown === true));
+  const conformalEligible = m.conformalEligible !== false && conformalDirectionAgrees;
+  const effectiveMargin = Math.max(0, Number.isFinite(margin) ? margin : 0);
+  const notional = effectiveMargin * Math.max(1, params.leverage);
+  const roundTripCosts = 2 * (params.feeRate + params.slippage);
+  const grossEdge = pTP * tpDist - (1 - pTP) * slDist;
+  const expectedNet = notional * (grossEdge - roundTripCosts);
+  const score = conformalEligible && effectiveMargin > 0
+    ? expectedNet / (effectiveMargin * tauMin)
+    : 0;
+
+  return {
+    symbol: m.symbol,
+    side,
+    pSide: clamp(pSide, 0, 1),
+    pTP,
+    slDist,
+    tpDist,
+    tauMin,
+    margin: effectiveMargin,
+    expectedNet,
+    score,
+    regime,
+    mtfAgreement,
+    volatilityRatio,
+    regimeConfidence,
+    cusumSignal,
+    forecastSigma,
+    strategy,
+    conformalEligible,
+    conformalThreshold: m.conformalThreshold,
+    conformalAlpha: m.conformalAlpha,
+    conformalCalibrationSamples: m.conformalCalibrationSamples,
+    conformalCalibrated: m.conformalCalibrated,
+    changePointProbability,
+    expectedRegimeMinutes,
+  };
+}
