@@ -1,0 +1,45 @@
+name: Redis to Turso Migration
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: "Type MIGRATE to confirm the one-time data copy"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: frostdex-redis-to-turso-migration
+  cancel-in-progress: false
+
+jobs:
+  migrate:
+    if: ${{ inputs.confirm == 'MIGRATE' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Run migration
+        env:
+          UPSTASH_REDIS_REST_URL: ${{ secrets.UPSTASH_REDIS_REST_URL }}
+          UPSTASH_REDIS_REST_TOKEN: ${{ secrets.UPSTASH_REDIS_REST_TOKEN }}
+          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+          TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+        run: |
+          test -n "$UPSTASH_REDIS_REST_URL" || (echo "Missing UPSTASH_REDIS_REST_URL secret" && exit 1)
+          test -n "$UPSTASH_REDIS_REST_TOKEN" || (echo "Missing UPSTASH_REDIS_REST_TOKEN secret" && exit 1)
+          test -n "$TURSO_DATABASE_URL" || (echo "Missing TURSO_DATABASE_URL secret" && exit 1)
+          test -n "$TURSO_AUTH_TOKEN" || (echo "Missing TURSO_AUTH_TOKEN secret" && exit 1)
+          npx --yes tsx@4.22.3 scripts/migrate-redis-to-turso.ts
