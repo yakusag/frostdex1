@@ -201,33 +201,39 @@ class MarketData {
   private async fetchCandles(symbol: string) {
     const to = Math.floor(Date.now() / 1000);
     const from = to - CANDLES_BACK * 60;
-    const url = `${API_BASE[this.network]}/v1/tv/history?symbol=${encodeURIComponent(symbol)}&resolution=1&from=${from}&to=${to}`;
-
-    // Public history may return an HTML edge page instead of JSON; retry transient errors.
+    // Testnet public history is empty for most symbols; fall back to mainnet candles (market data only, no orders).
+    const bases = this.network === "mainnet" ? [API_BASE.mainnet] : [API_BASE[this.network], API_BASE.mainnet];
     let d: any;
     let lastError = "unknown response";
-    for (let attempt = 1; attempt <= 3; attempt++) {
-      try {
-        const res = await fetch(url, {
-          headers: { Accept: "application/json" },
-          signal: AbortSignal.timeout(12_000),
-          cache: "no-store",
-        });
-        const contentType = res.headers.get("content-type") ?? "unknown";
-        const body = await res.text();
-        if (!res.ok) {
-          lastError = `HTTP ${res.status} (${contentType}): ${body.slice(0, 180).replace(/\s+/g, " ")}`;
-          if (res.status < 500 && res.status !== 429) break;
-        } else if (!/application\/(?:[\w.+-]*\+)?json/i.test(contentType)) {
-          lastError = `non-JSON response (${contentType}): ${body.slice(0, 180).replace(/\s+/g, " ")}`;
-        } else {
-          try { d = JSON.parse(body); break; }
-          catch { lastError = `invalid JSON response: ${body.slice(0, 180).replace(/\s+/g, " ")}`; }
+    for (const base of bases) {
+      d = undefined;
+      lastError = "unknown response";
+      const url = `${base}/v1/tv/history?symbol=${encodeURIComponent(symbol)}&resolution=1&from=${from}&to=${to}`;
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        try {
+          const res = await fetch(url, {
+            headers: { Accept: "application/json" },
+            signal: AbortSignal.timeout(12_000),
+            cache: "no-store",
+          });
+          const contentType = res.headers.get("content-type") ?? "unknown";
+          const body = await res.text();
+          if (!res.ok) {
+            lastError = `HTTP ${res.status} (${contentType}): ${body.slice(0, 180).replace(/\s+/g, " ")}`;
+            if (res.status < 500 && res.status !== 429) break;
+          } else if (!/application\/(?:[\w.+-]*\+)?json/i.test(contentType)) {
+            lastError = `non-JSON response (${contentType}): ${body.slice(0, 180).replace(/\s+/g, " ")}`;
+          } else {
+            try { d = JSON.parse(body); break; }
+            catch { lastError = `invalid JSON response: ${body.slice(0, 180).replace(/\s+/g, " ")}`; }
+          }
+        } catch (e) {
+          lastError = (e as Error).message || String(e);
         }
-      } catch (e) {
-        lastError = (e as Error).message || String(e);
+        if (attempt < 3) await new Promise((resolve) => setTimeout(resolve, 400 * 2 ** (attempt - 1)));
       }
-      if (attempt < 3) await new Promise((resolve) => setTimeout(resolve, 400 * 2 ** (attempt - 1)));
+
+      if (d?.s === "ok" && Array.isArray(d.t) && d.t.length >= 100) break;
     }
 
     if (!d) throw new Error(`${lastError} (after 3 attempts)`);
