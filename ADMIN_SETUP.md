@@ -13,16 +13,11 @@ public navigation. Configure these server-only variables in Vercel:
 The same Turso URL and token must be configured on the Railway worker. Do not
 prefix these variables with `VITE_`.
 
-## Existing Redis data
+## Fresh Turso storage
 
-Before retiring Upstash, stop the Railway worker and run
-`yarn migrate:redis-to-turso` in an environment containing both the old
-`UPSTASH_REDIS_REST_URL` / `UPSTASH_REDIS_REST_TOKEN` and new Turso
-credentials. The migration copies FrostDex string and set keys, including
-encrypted Orderly keys, bot configurations, rotation states, calibration and
-admin settings. If Upstash is over quota and refuses reads, restore read access
-before attempting migration. Keep Upstash until the site and worker are
-verified against Turso.
+FrostDex creates its required Turso tables automatically on first use. Existing
+Upstash test data is intentionally not migrated; new bot configurations and
+state will be created in Turso.
 
 In Vercel, add variables under **Project Settings → Environment Variables**.
 Use Production for the live site and redeploy after saving variables. The panel
