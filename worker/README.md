@@ -30,21 +30,11 @@ yarn worker
 Do not change `BOT_KEY_ENCRYPTION_KEY` during migration: stored Orderly
 secrets remain encrypted and require the same key.
 
-## Migrate existing Upstash data
+## Storage initialization
 
-Before switching production traffic, run the one-time migration with BOTH the
-old Upstash credentials and the new Turso credentials in the same environment:
-
-```bash
-yarn migrate:redis-to-turso
-```
-
-Stop the Railway worker while migrating. The script copies all
-`frostdex:*` string and set keys, including bot configs, encrypted keys,
-owners, rotation states, calibration, queued commands and admin settings.
-It is repeatable. If Upstash is over quota or cannot be read, migration cannot
-complete until read access is restored. Do not delete the old database or its
-credentials until production verification is complete.
+FrostDex creates its required Turso tables automatically on first use. Existing
+Upstash test data is intentionally not migrated; create fresh bot configurations
+on the new Turso-backed installation.
 
 ## Deploy on Railway
 
