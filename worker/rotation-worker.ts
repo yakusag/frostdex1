@@ -91,10 +91,21 @@ class MarketData {
   rulesAt = 0;
   calibrations = new Map<string, StoredAdaptiveCalibration>();
   calibrationLoaded = new Set<string>();
+  /** Symbols that exist on this network's own exchange (testnet lists far fewer than mainnet). */
+  tradable = new Set<string>();
   constructor(readonly network: BotNetwork) {}
 
+  /** Market data (symbols, prices, rules, candles) always comes from mainnet so simulations cover every listed market. */
   async refreshPrices() {
-    const res = await fetch(`${API_BASE[this.network]}/v1/public/futures`, { cache: "no-store" });
+    if (this.network !== "mainnet") {
+      try {
+        const own = await fetch(`${API_BASE[this.network]}/v1/public/futures`, { cache: "no-store" });
+        const rows = ((await own.json()) as any)?.data?.rows ?? [];
+        const t = new Set<string>(rows.map((r: any) => String(r.symbol)));
+        if (t.size) this.tradable = t;
+      } catch (e) { log("tradable symbols refresh failed", this.network, (e as Error).message); }
+    }
+    const res = await fetch(`${API_BASE.mainnet}/v1/public/futures`, { cache: "no-store" });
     const body = (await res.json()) as any;
     const symbols: string[] = [];
     for (const r of body?.data?.rows ?? []) {
@@ -107,7 +118,7 @@ class MarketData {
     }
     if (symbols.length) this.symbols = symbols;
     if (Date.now() - this.rulesAt > 10 * 60_000) {
-      this.rules = await loadRules(this.network);
+      this.rules = await loadRules("mainnet");
       this.rulesAt = Date.now();
     }
   }
@@ -201,8 +212,7 @@ class MarketData {
   private async fetchCandles(symbol: string) {
     const to = Math.floor(Date.now() / 1000);
     const from = to - CANDLES_BACK * 60;
-    // Testnet public history is empty for most symbols; fall back to mainnet candles (market data only, no orders).
-    const bases = this.network === "mainnet" ? [API_BASE.mainnet] : [API_BASE[this.network], API_BASE.mainnet];
+    const bases = [API_BASE.mainnet];
     let d: any;
     let lastError = "unknown response";
     for (const base of bases) {
@@ -471,7 +481,13 @@ async function runBot(r: Run) {
   const params = normalizeParams(r.config.params);
   const running = r.config.status === "running";
   const stopped = r.config.status === "stopped";
-  const prices = new Map(md.prices);
+  let prices = new Map(md.prices);
+  let marketInputs = md.inputs();
+  if (r.live && r.config.network !== "mainnet" && md.tradable.size) {
+    // Real testnet orders can only go to symbols listed on the testnet exchange.
+    prices = new Map([...prices].filter(([sym]) => md.tradable.has(sym)));
+    marketInputs = marketInputs.filter((m) => md.tradable.has(m.symbol));
+  }
 
   // A user-requested single-position close is queued by the authenticated API.
   const commandKey = `frostdex:rotation:command:${r.config.network}:${r.config.ownerAddress.toLowerCase()}:${r.config.id}`;
@@ -498,7 +514,7 @@ async function runBot(r: Run) {
     // live broker needs the freshest rules for sizing
     (r.live as any).rules = md.rules;
   }
-  await tick(r.state, params, prices, md.inputs(), r.broker, { tradingEnabled: running });
+  await tick(r.state, params, prices, marketInputs, r.broker, { tradingEnabled: running });
   await saveState(r);
 }
 
