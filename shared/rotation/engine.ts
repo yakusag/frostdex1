@@ -697,7 +697,7 @@ export function scoreCandidate(
   const baseline = slDist / (slDist + tpDist);
   const directional = clamp(pSide, 0.01, 0.99);
   const pTP = clamp(sigmoid(logit(clamp(baseline, 0.01, 0.99)) +
-    0.5 * logit(directional) + 0.5 * analysis?.mtfBias! * mtfAgreement), 0.01, 0.99);
+    0.5 * logit(directional) + 0.5 * (analysis?.mtfBias ?? 0) * mtfAgreement), 0.01, 0.99);
 
   const conformalDirectionAgrees = m.conformalSetSize === undefined ||
     (m.conformalSetSize === 1 &&
