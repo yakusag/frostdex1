@@ -128,7 +128,7 @@ export const getOnboardEvmWallets = () => {
   );
   const isBrowser = typeof window !== "undefined";
 
-  if (!walletConnectProjectId || !isBrowser) {
+  if (!isBrowser) {
     return [];
   }
 
@@ -137,21 +137,25 @@ export const getOnboardEvmWallets = () => {
       displayUnavailable: [ProviderLabel.Brave],
     }),
     binanceWallet({ options: { lng: "en" } }),
-    walletConnectOnboard({
-      projectId: walletConnectProjectId,
-      // The initial Orderly sign-in uses personal_sign; account creation and
-      // trading authorization then require EIP-712 v4. Both must be approved
-      // when the WalletConnect session is first established.
-      additionalRequiredMethods: [
-        "personal_sign",
-        "eth_signTypedData_v4",
-      ],
-      ...getWalletConnectChainOptions(),
-      qrModalOptions: {
-        themeMode: "dark",
-      },
-      dappUrl: window.location.origin,
-    }),
+    ...(walletConnectProjectId
+      ? [
+          walletConnectOnboard({
+            projectId: walletConnectProjectId,
+            // The initial Orderly sign-in uses personal_sign; account creation and
+            // trading authorization then require EIP-712 v4. Both must be approved
+            // when the WalletConnect session is first established.
+            additionalRequiredMethods: [
+              "personal_sign",
+              "eth_signTypedData_v4",
+            ],
+            ...getWalletConnectChainOptions(),
+            qrModalOptions: {
+              themeMode: "dark",
+            },
+            dappUrl: window.location.origin,
+          }),
+        ]
+      : []),
   ];
 };
 
