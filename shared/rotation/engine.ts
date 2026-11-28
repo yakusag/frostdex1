@@ -739,3 +739,63 @@ export function scoreCandidate(
     expectedRegimeMinutes,
   };
 }
+
+// ----------------------------------------------------------- execution helpers
+
+/** Direction multiplier: +1 for long positions, -1 for shorts. */
+export function dirOf(side: "LONG" | "SHORT"): 1 | -1 {
+  return side === "LONG" ? 1 : -1;
+}
+
+export interface Position {
+  id: string;
+  symbol: string;
+  side: "LONG" | "SHORT";
+  entry: number;
+  qty: number;
+  margin: number;
+  slDist: number;
+  tpDist: number;
+  openedAt: number;
+  entryFee: number;
+  peak: number;
+  score: number;
+  live: boolean;
+  markPrice?: number;
+  unrealizedPnl?: number;
+  recommendation?: "HOLD" | "PAUSE" | "CLOSE";
+  recommendationReason?: string;
+}
+
+/** Gross mark-to-market PnL before entry/exit fees. */
+export function unrealized(pos: Position, price: number): number {
+  return (price - pos.entry) * pos.qty * dirOf(pos.side);
+}
+
+/** Return the first deterministic exit condition, or null while holding. */
+export function evaluateExit(
+  pos: Position,
+  price: number,
+  now: number,
+  params: RotationParams,
+): "stop_loss" | "take_profit" | "time_stop" | null {
+  if (!Number.isFinite(price) || price <= 0) return null;
+  const move = ((price - pos.entry) / pos.entry) * dirOf(pos.side);
+  if (move <= -pos.slDist) return "stop_loss";
+  if (move >= pos.tpDist) return "take_profit";
+  if (now - pos.openedAt >= params.timeStopMin * 60_000) return "time_stop";
+  return null;
+}
+
+/** Score all eligible markets and return the best expected opportunities first. */
+export function rankCandidates(
+  markets: MarketInput[],
+  margin: number,
+  params: RotationParams,
+): Candidate[] {
+  return markets
+    .filter((market) => Number.isFinite(market.price) && market.price > 0 &&
+      Number.isFinite(market.pUp) && Number.isFinite(market.sigma) && market.sigma >= 0)
+    .map((market) => scoreCandidate(market, margin, params))
+    .sort((a, b) => b.score - a.score);
+}
