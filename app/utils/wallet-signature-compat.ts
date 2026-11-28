@@ -6,10 +6,14 @@ const isRecord = (value: unknown): value is UnknownRecord =>
 const getSessionMethods = (source: unknown): string[] | null => {
   if (!isRecord(source)) return null;
 
-  const candidates = [source, source.provider];
+  // web3-onboard's WalletConnect module exposes the session object itself as
+  // `wallet.instance` (namespaces at the top level), and the live provider as
+  // `wallet.provider.connector` (session under `.session`).
+  const candidates: unknown[] = [source, source.provider, source.connector];
   for (const candidate of candidates) {
-    if (!isRecord(candidate) || !isRecord(candidate.session)) continue;
-    const namespaces = candidate.session.namespaces;
+    if (!isRecord(candidate)) continue;
+    const session = isRecord(candidate.session) ? candidate.session : candidate;
+    const namespaces = session.namespaces;
     if (!isRecord(namespaces)) continue;
 
     const evmNamespaces = Object.entries(namespaces).filter(
