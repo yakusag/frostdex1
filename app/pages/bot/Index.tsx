@@ -192,18 +192,11 @@ function useOrderlySymbolRules(
           : record.info && typeof record.info === "object"
             ? record.info
             : record;
-        if (!isValidSymbolOrderRules(candidate)) {
+        const normalizedRules = normalizeSymbolOrderRules(candidate);
+        if (!normalizedRules) {
           throw new Error("Orderly returned incomplete order rules");
         }
-        if (active) {
-          const rules = candidate as Record<string, unknown>;
-          setApiRules({
-            base_dp: Number(rules.base_dp),
-            base_tick: Number(rules.base_tick),
-            base_min: Number(rules.base_min),
-            min_notional: Number(rules.min_notional),
-          });
-        }
+        if (active) setApiRules(normalizedRules);
       } catch (error) {
         if (active) {
           console.warn(`FrostDex could not load order rules for ${symbol}:`, error);
