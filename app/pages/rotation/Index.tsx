@@ -186,7 +186,9 @@ export default function RotationPage() {
       if (!authed || !address) throw new Error("Sign in with your EVM wallet first.");
       if (network !== "mainnet") throw new Error("FrostDex live bot currently supports Mainnet only.");
       if (!account.accountId) throw new Error("Your Orderly account is not ready yet. Open the Orderly trading page and complete account setup first.");
-      const provider = wallet?.provider as { request: (args: { method: string; params?: unknown[] }) => Promise<unknown> } | undefined;
+      const provider = (wallet?.provider ?? (window as unknown as { ethereum?: unknown }).ethereum) as
+        | { request: (args: { method: string; params?: unknown[] }) => Promise<unknown> }
+        | undefined;
       if (!provider || typeof provider.request !== "function") throw new Error("No connected EVM wallet provider found.");
       const connectedAddress = wallet?.accounts?.[0]?.address;
       if (!connectedAddress || connectedAddress.toLowerCase() !== address.toLowerCase()) {
@@ -249,6 +251,7 @@ export default function RotationPage() {
         },
         message,
       };
+      setMsg("Check your wallet: approve the FrostDex Orderly trading-key signature.");
       const signature = await provider.request({
         method: "eth_signTypedData_v4",
         params: [address, JSON.stringify(typedData)],
