@@ -1128,7 +1128,7 @@ function BotLiveEngine({
   const { state: accountState } = useAccount();
   const { freeCollateral } = useCollateral();
   const symbolInfo = useSymbolInfo(bot.symbol);
-  const symbolRules = useOrderlySymbolRules(bot.symbol, symbolInfo);
+  const symbolRules = useOrderlySymbolRules(bot.symbol, symbolInfo?.());
   const feed = useOrderlyFeed(bot.symbol);
 
   useEffect(() => {
@@ -1565,7 +1565,7 @@ function BotPaperEngine({
 }) {
   const feed = useOrderlyFeed(bot.symbol);
   const symbolInfo = useSymbolInfo(bot.symbol);
-  const symbolRules = useOrderlySymbolRules(bot.symbol, symbolInfo);
+  const symbolRules = useOrderlySymbolRules(bot.symbol, symbolInfo?.());
   const simulationLeverage = getBotLeverage(bot);
 
   useEffect(() => {
@@ -1771,7 +1771,7 @@ function BotSimulationEngine({
 }) {
   const feed = useOrderlyFeed(bot.symbol);
   const symbolInfo = useSymbolInfo(bot.symbol);
-  const symbolRules = useOrderlySymbolRules(bot.symbol, symbolInfo);
+  const symbolRules = useOrderlySymbolRules(bot.symbol, symbolInfo?.());
   const positionRef = useRef<BotPosition | null>(bot.position ?? null);
   const realizedPnlRef = useRef(bot.realizedPnl ?? 0);
   const lastEvaluationRef = useRef(0);
