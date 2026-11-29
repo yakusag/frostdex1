@@ -675,19 +675,36 @@ export function scoreCandidate(
 
   const forecastSigma = Math.max(m.sigma, a?.forecastSigma ?? 0);
   const slDist = Math.max(params.slPct / 100, forecastSigma * Math.sqrt(5));
-  const tpDist = slDist * params.tpR;
+  // Let the detected regime shape reward distance: trends need room to run,
+  // while range setups should take profit closer to the mean.
+  const targetRegimeMultiplier =
+    a?.regime === "TRENDING" ? 1.25 :
+    a?.regime === "RANGING" ? 0.8 : 1;
+  const tpDist = slDist * params.tpR * targetRegimeMultiplier;
   const baseHit = slDist / (slDist + tpDist);
   const odds = (baseHit / (1 - baseHit)) * (pSide / (1 - pSide));
   const pTP = odds / (1 + odds);
   const notional = margin * params.leverage;
   const fees = notional * 2 * (params.feeRate + params.slippage);
-  const expectedNet = pTP * notional * tpDist - (1 - pTP) * notional * slDist - fees;
+  const rawExpectedNet = pTP * notional * tpDist - (1 - pTP) * notional * slDist - fees;
   const tauMin = clamp((slDist / Math.max(forecastSigma, 1e-9)) ** 2, 2, params.timeStopMin);
+
+  // Conformal abstention is a hard veto, including direct scoreCandidate callers.
+  // A singleton prediction must also agree with the strategy's final direction.
+  const conformalDirectionConflict =
+    m.conformalSetSize === 1 &&
+    ((side === "LONG" && m.conformalIncludeUp === false) ||
+      (side === "SHORT" && m.conformalIncludeDown === false));
+  const conformalEligible = m.conformalEligible !== false && !conformalDirectionConflict;
+  const expectedNet = conformalEligible ? rawExpectedNet : 0;
+  const score = conformalEligible
+    ? expectedNet / Math.max(margin * tauMin, 1e-9)
+    : 0;
 
   return {
     symbol: m.symbol, side, pSide, pTP, slDist, tpDist, tauMin, margin,
     expectedNet,
-    score: expectedNet / Math.max(margin * tauMin, 1e-9),
+    score,
     regime: a?.regime ?? "TRANSITION",
     mtfAgreement: a?.mtfAgreement ?? 0,
     volatilityRatio: a?.volatilityRatio ?? 1,
@@ -695,7 +712,7 @@ export function scoreCandidate(
     cusumSignal: a?.cusumSignal ?? 0,
     forecastSigma,
     strategy,
-    conformalEligible: m.conformalEligible,
+    conformalEligible,
     conformalThreshold: m.conformalThreshold,
     conformalAlpha: m.conformalAlpha,
     conformalCalibrationSamples: m.conformalCalibrationSamples,
