@@ -186,21 +186,81 @@ export default function RotationPage() {
       if (!authed || !address) throw new Error("Sign in with your EVM wallet first.");
       if (network !== "mainnet") throw new Error("FrostDex live bot currently supports Mainnet only.");
       if (!account.accountId) throw new Error("Your Orderly account is not ready yet. Open the Orderly trading page and complete account setup first.");
-      const provider = wallet?.provider as { request: (args: { method: string; params?: unknown[] }) => Promise<unknown> } | undefined;
+      const provider = (wallet?.provider ?? (window as unknown as { ethereum?: unknown }).ethereum) as
+        | { request: (args: { method: string; params?: unknown[] }) => Promise<unknown> }
+        | undefined;
       if (!provider || typeof provider.request !== "function") throw new Error("No connected EVM wallet provider found.");
       const connectedAddress = wallet?.accounts?.[0]?.address;
       if (!connectedAddress || connectedAddress.toLowerCase() !== address.toLowerCase()) {
         throw new Error("The connected wallet does not match the signed-in Orderly account.");
       }
-      const chainHex = await provider.request({ method: "eth_chainId" });
-      const chainId = typeof chainHex === "string" ? Number.parseInt(chainHex, 16) : Number(chainHex);
-      if (!Number.isSafeInteger(chainId) || chainId <= 0) throw new Error("Unable to read the connected wallet chain.");
       const chainInfoResponse = await fetch("https://api.orderly.org/v1/public/chain_info?broker_id=frostdex");
-      const chainInfo = await chainInfoResponse.json() as { data?: { chains?: { chain_id?: number | string }[] } };
-      const supportedChainIds = (chainInfo.data?.chains ?? []).map((item) => Number(item.chain_id)).filter(Number.isSafeInteger);
-      if (!chainInfoResponse.ok || !supportedChainIds.includes(chainId)) {
-        throw new Error("Switch your wallet to a chain supported by FrostDex on Orderly Mainnet, then try again.");
+      const chainInfo = await chainInfoResponse.json() as {
+        data?: {
+          chains?: {
+            chain_id?: number | string;
+            chain_name?: string;
+            name?: string;
+            chain_type?: string;
+            chainType?: string;
+            rpc_url?: string;
+            rpc_urls?: string[];
+            explorer_url?: string;
+            native_token?: { name?: string; symbol?: string; decimals?: number };
+            nativeToken?: { name?: string; symbol?: string; decimals?: number };
+          }[];
+        };
+      };
+      if (!chainInfoResponse.ok) throw new Error("Unable to load Orderly supported chains.");
+      const supportedEvmChains = (chainInfo.data?.chains ?? []).filter((item) => {
+        const id = Number(item.chain_id);
+        const name = `${item.chain_name ?? item.name ?? ""} ${item.chain_type ?? item.chainType ?? ""}`;
+        return Number.isSafeInteger(id) && id > 0 && !/solana/i.test(name) &&
+          (!item.chain_type && !item.chainType || /evm|ethereum/i.test(`${item.chain_type ?? item.chainType}`));
+      });
+      const supportedChainIds = supportedEvmChains.map((item) => Number(item.chain_id));
+      if (supportedChainIds.length === 0) throw new Error("Orderly did not return any supported EVM Mainnet chains.");
+
+      const readChainId = async () => {
+        const value = await provider.request({ method: "eth_chainId" });
+        return typeof value === "string" ? Number.parseInt(value, 16) : Number(value);
+      };
+      let chainId = await readChainId();
+      if (!Number.isSafeInteger(chainId) || chainId <= 0) throw new Error("Unable to read the connected wallet chain.");
+
+      if (!supportedChainIds.includes(chainId)) {
+        const preferred = supportedEvmChains.find((item) => Number(item.chain_id) === 42161) ??
+          supportedEvmChains.find((item) => Number(item.chain_id) === 1) ?? supportedEvmChains[0];
+        const targetChainId = Number(preferred.chain_id);
+        const chainName = preferred.chain_name ?? preferred.name ?? `EVM chain ${targetChainId}`;
+        const switchParams = { chainId: `0x${targetChainId.toString(16)}` };
+        setMsg(`Please approve switching your wallet to ${chainName}.`);
+        try {
+          await provider.request({ method: "wallet_switchEthereumChain", params: [switchParams] });
+        } catch (switchError) {
+          const code = (switchError as { code?: number }).code;
+          if (code !== 4902) throw switchError;
+          const native = preferred.native_token ?? preferred.nativeToken;
+          const rpcUrl = preferred.rpc_url ?? preferred.rpc_urls?.[0];
+          if (!rpcUrl || !native?.symbol) {
+            throw new Error(`${chainName} is supported by Orderly but is not added to your wallet. Add this network to your wallet, then press Authorize FrostDex again.`);
+          }
+          await provider.request({
+            method: "wallet_addEthereumChain",
+            params: [{
+              chainId: switchParams.chainId,
+              chainName,
+              nativeCurrency: { name: native.name ?? native.symbol, symbol: native.symbol, decimals: native.decimals ?? 18 },
+              rpcUrls: [rpcUrl],
+              ...(preferred.explorer_url ? { blockExplorerUrls: [preferred.explorer_url] } : {}),
+            }],
+          });
+          await provider.request({ method: "wallet_switchEthereumChain", params: [switchParams] });
+        }
+        chainId = await readChainId();
+        if (chainId !== targetChainId) throw new Error(`Your wallet did not switch to ${chainName}. Please select it in your wallet and retry.`);
       }
+      if (!supportedChainIds.includes(chainId)) throw new Error("The connected wallet chain is not supported by Orderly Mainnet.");
       seed = crypto.getRandomValues(new Uint8Array(32));
       const publicKey = await getPublicKey(seed);
       const alphabet = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
@@ -249,6 +309,7 @@ export default function RotationPage() {
         },
         message,
       };
+      setMsg("Check your wallet: approve the FrostDex Orderly trading-key signature.");
       const signature = await provider.request({
         method: "eth_signTypedData_v4",
         params: [address, JSON.stringify(typedData)],
