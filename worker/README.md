@@ -2,10 +2,10 @@
 
 Vercel serverless functions cannot run a bot continuously, so the trading loop
 lives in this small Node process. The website (Vercel) only stores the bot
-config and displays the state the worker publishes to Redis.
+config and displays the state the worker publishes to Turso.
 
 ```
-Browser /ai-bot ──► Vercel /api/bots/* ──► Upstash Redis ◄── worker (Railway/Fly/VPS)
+Browser /ai-bot ──► Vercel /api/bots/* ──► Turso ◄── worker (Railway/Fly/VPS)
                                                               │ public data + signed orders
                                                               ▼
                                                          Orderly REST API
@@ -22,7 +22,7 @@ yarn worker          # = tsx worker/rotation-worker.ts
 
 | Var | Purpose |
 |---|---|
-| `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN` | shared store |
+| `TURSO_DATABASE_URL`, `TURSO_AUTH_TOKEN` | shared store |
 | `BOT_KEY_ENCRYPTION_KEY` | decrypts the stored Orderly trading keys (base64, 32 bytes) |
 | `BOT_MAINNET_ENABLED=true` | needed for mainnet, on **both** Vercel and the worker |
 | `BOT_NETWORKS` | optional, default `testnet` (+ `mainnet` when enabled) |
@@ -34,7 +34,7 @@ Also set `BOT_SESSION_SECRET` and `BOT_KEY_ENCRYPTION_KEY` on Vercel (already re
 
 1. New project → Deploy from GitHub repo → this repo.
 2. Settings → Start command: `yarn worker`. Build command: `yarn install`.
-3. Add the variables above. Keep **one** instance: a Redis lock prevents two
+3. Add the variables above. Keep **one** instance: a Turso lock prevents two
    workers trading the same network, a second one just idles.
 
 ## Safety model

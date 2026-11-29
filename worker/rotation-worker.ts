@@ -1,7 +1,7 @@
 // Frostdex Capital Rotation — 24/7 worker.
 // Run it on an always-on host (Railway / Fly / VPS), NOT on Vercel serverless:
 //   yarn worker
-// Required env: UPSTASH_REDIS_REST_URL, UPSTASH_REDIS_REST_TOKEN, BOT_KEY_ENCRYPTION_KEY
+// Required env: TURSO_DATABASE_URL, TURSO_AUTH_TOKEN, BOT_KEY_ENCRYPTION_KEY
 // Optional env: BOT_MAINNET_ENABLED=true, BOT_NETWORKS=testnet,mainnet, PORT
 import { createServer } from "node:http";
 import { randomBytes } from "node:crypto";
@@ -10,7 +10,7 @@ import {
   getOrderlyKey, listBotConfigs, listBotOwners,
   type BotNetwork, type BotWorkerConfig,
 } from "../server/bot-store.js";
-import { redisCommand } from "../server/redis.js";
+import { tursoCommand } from "../server/turso.js";
 import {
   DEFAULT_PARAMS, Kalman1D, adaptiveConformalDecision, analyzeMarket, featuresAt, fuseMultiTimeframe,
   newAdaptiveConformalState, normalizeParams, predictPUp, sigma1m, smoothedP, trainEnsemble,
@@ -124,7 +124,7 @@ class MarketData {
     };
     if (!this.calibrationLoaded.has(symbol)) {
       try {
-        const raw = await redisCommand("GET", calibrationKey(this.network, symbol));
+        const raw = await tursoCommand("GET", calibrationKey(this.network, symbol));
         if (typeof raw === "string") {
           const parsed = JSON.parse(raw) as Partial<StoredAdaptiveCalibration>;
           if (parsed.version === 2 && parsed.horizons && typeof parsed.horizons === "object") {
@@ -150,7 +150,7 @@ class MarketData {
               };
             }
           } else if ((parsed as any).version === 1 && (parsed as any).adaptive) {
-            // Preserve the existing 10m calibration history when migrating the Redis key.
+            // Preserve the existing 10m calibration history when migrating the Turso key.
             const legacy = parsed as any;
             const bucket = state.horizons["10"];
             bucket.adaptive = legacy.adaptive;
@@ -317,7 +317,7 @@ class MarketData {
 
       if (changed) {
         try {
-          await redisCommand("SET", calibrationKey(this.network, symbol), JSON.stringify(state));
+          await tursoCommand("SET", calibrationKey(this.network, symbol), JSON.stringify(state));
         } catch (e) {
           log("calibration save failed", this.network, symbol, (e as Error).message);
         }
@@ -394,11 +394,11 @@ const markets: Record<BotNetwork, MarketData> = {
 
 async function saveState(r: Run) {
   const { network, ownerAddress, id } = r.config;
-  await redisCommand("SET", stateKey(network, ownerAddress, id), JSON.stringify(r.state));
+  await tursoCommand("SET", stateKey(network, ownerAddress, id), JSON.stringify(r.state));
 }
 
 async function loadState(c: BotWorkerConfig): Promise<RotationState | null> {
-  const raw = await redisCommand("GET", stateKey(c.network, c.ownerAddress, c.id));
+  const raw = await tursoCommand("GET", stateKey(c.network, c.ownerAddress, c.id));
   if (typeof raw !== "string") return null;
   try {
     const s = JSON.parse(raw) as RotationState;
@@ -469,7 +469,7 @@ async function runBot(r: Run) {
 
   // A user-requested single-position close is queued by the authenticated API.
   const commandKey = `frostdex:rotation:command:${r.config.network}:${r.config.ownerAddress.toLowerCase()}:${r.config.id}`;
-  const rawCommand = await redisCommand("GETDEL", commandKey);
+  const rawCommand = await tursoCommand("GETDEL", commandKey);
   if (typeof rawCommand === "string") {
     try {
       const command = JSON.parse(rawCommand) as { action?: string; positionId?: string };
@@ -500,10 +500,10 @@ async function runBot(r: Run) {
 
 async function acquireLock(network: BotNetwork): Promise<boolean> {
   const key = `frostdex:rotation:lock:${network}`;
-  const got = await redisCommand("SET", key, WORKER_ID, "NX", "EX", "45");
+  const got = await tursoCommand("SET", key, WORKER_ID, "NX", "EX", "45");
   if (got === "OK") return true;
-  if ((await redisCommand("GET", key)) === WORKER_ID) {
-    await redisCommand("EXPIRE", key, "45");
+  if ((await tursoCommand("GET", key)) === WORKER_ID) {
+    await tursoCommand("EXPIRE", key, "45");
     return true;
   }
   return false;

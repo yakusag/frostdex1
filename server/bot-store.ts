@@ -1,5 +1,5 @@
 import type { EncryptedOrderlyKey } from "./bot-key-vault.js";
-import { redisCommand, RedisStoreError } from "./redis.js";
+import { tursoCommand, TursoStoreError } from "./turso.js";
 
 export type BotNetwork = "testnet" | "mainnet";
 export type BotWorkerStrategy =
@@ -59,17 +59,17 @@ function parseStored<T>(
 ): T | null {
   if (value === null) return null;
   if (typeof value !== "string") {
-    throw new RedisStoreError(`${label} is invalid.`);
+    throw new TursoStoreError(`${label} is invalid.`);
   }
   try {
     const parsed: unknown = JSON.parse(value);
     if (!isExpected(parsed)) {
-      throw new RedisStoreError(`${label} is invalid.`);
+      throw new TursoStoreError(`${label} is invalid.`);
     }
     return parsed;
   } catch (error) {
-    if (error instanceof RedisStoreError) throw error;
-    throw new RedisStoreError(`${label} is invalid.`, { cause: error });
+    if (error instanceof TursoStoreError) throw error;
+    throw new TursoStoreError(`${label} is invalid.`, { cause: error });
   }
 }
 
@@ -130,15 +130,15 @@ export async function saveOrderlyKey(
   if (!ownerAddress || key.network === undefined) {
     throw new Error("Orderly key owner and network are required.");
   }
-  const result = await redisCommand(
+  const result = await tursoCommand(
     "SET",
     keysKey(ownerAddress, key.network),
     JSON.stringify(key),
   );
   if (result !== "OK") {
-    throw new RedisStoreError("Unable to save the encrypted Orderly key.");
+    throw new TursoStoreError("Unable to save the encrypted Orderly key.");
   }
-  await redisCommand(
+  await tursoCommand(
     "SADD",
     `frostdex:bot-owners:${key.network}`,
     ownerKey(ownerAddress),
@@ -149,7 +149,7 @@ export async function getOrderlyKey(
   ownerAddress: string,
   network: BotNetwork,
 ): Promise<StoredOrderlyKey | null> {
-  const stored = await redisCommand("GET", keysKey(ownerAddress, network));
+  const stored = await tursoCommand("GET", keysKey(ownerAddress, network));
   return parseStored<StoredOrderlyKey>(
     stored,
     "Stored Orderly key",
@@ -161,28 +161,28 @@ export async function removeOrderlyKey(
   ownerAddress: string,
   network: BotNetwork,
 ): Promise<void> {
-  await redisCommand("DEL", keysKey(ownerAddress, network));
+  await tursoCommand("DEL", keysKey(ownerAddress, network));
 }
 
 export async function saveBotConfig(bot: BotWorkerConfig): Promise<void> {
-  const result = await redisCommand(
+  const result = await tursoCommand(
     "SET",
     botKey(bot.ownerAddress, bot.network, bot.id),
     JSON.stringify(bot),
   );
   if (result !== "OK") {
-    throw new RedisStoreError("Unable to save background bot settings.");
+    throw new TursoStoreError("Unable to save background bot settings.");
   }
 
-  const listResult = await redisCommand(
+  const listResult = await tursoCommand(
     "SADD",
     botsKey(bot.ownerAddress, bot.network),
     bot.id,
   );
   if (typeof listResult !== "number") {
-    throw new RedisStoreError("Unable to index background bot settings.");
+    throw new TursoStoreError("Unable to index background bot settings.");
   }
-  await redisCommand(
+  await tursoCommand(
     "SADD",
     `frostdex:bot-owners:${bot.network}`,
     ownerKey(bot.ownerAddress),
@@ -194,22 +194,22 @@ export async function removeBotConfig(
   network: BotNetwork,
   botId: string,
 ): Promise<void> {
-  await redisCommand("DEL", botKey(ownerAddress, network, botId));
-  await redisCommand("SREM", botsKey(ownerAddress, network), botId);
+  await tursoCommand("DEL", botKey(ownerAddress, network, botId));
+  await tursoCommand("SREM", botsKey(ownerAddress, network), botId);
 }
 
 export async function listBotConfigs(
   ownerAddress: string,
   network: BotNetwork,
 ): Promise<BotWorkerConfig[]> {
-  const ids = await redisCommand("SMEMBERS", botsKey(ownerAddress, network));
+  const ids = await tursoCommand("SMEMBERS", botsKey(ownerAddress, network));
   if (!Array.isArray(ids) || !ids.every((id) => typeof id === "string")) {
-    throw new RedisStoreError("Stored background bot index is invalid.");
+    throw new TursoStoreError("Stored background bot index is invalid.");
   }
 
   const bots = await Promise.all(
     ids.map(async (id) => {
-      const value = await redisCommand(
+      const value = await tursoCommand(
         "GET",
         botKey(ownerAddress, network, id),
       );
@@ -224,7 +224,7 @@ export async function listBotConfigs(
 }
 
 export async function listBotOwners(network: BotNetwork): Promise<string[]> {
-  const result = await redisCommand(
+  const result = await tursoCommand(
     "SMEMBERS",
     `frostdex:bot-owners:${network}`,
   );
@@ -232,7 +232,7 @@ export async function listBotOwners(network: BotNetwork): Promise<string[]> {
     !Array.isArray(result) ||
     !result.every((address) => typeof address === "string")
   ) {
-    throw new RedisStoreError("Stored background bot owners are invalid.");
+    throw new TursoStoreError("Stored background bot owners are invalid.");
   }
   return result;
 }
@@ -241,7 +241,7 @@ export async function saveBotLoginChallenge(
   nonce: string,
   challenge: BotLoginChallenge,
 ): Promise<void> {
-  const result = await redisCommand(
+  const result = await tursoCommand(
     "SET",
     `frostdex:bot-auth-nonce:${nonce}`,
     JSON.stringify(challenge),
@@ -250,14 +250,14 @@ export async function saveBotLoginChallenge(
     "NX",
   );
   if (result !== "OK") {
-    throw new RedisStoreError("Unable to create a wallet sign-in challenge.");
+    throw new TursoStoreError("Unable to create a wallet sign-in challenge.");
   }
 }
 
 export async function consumeBotLoginChallenge(
   nonce: string,
 ): Promise<BotLoginChallenge | null> {
-  const stored = await redisCommand(
+  const stored = await tursoCommand(
     "GETDEL",
     `frostdex:bot-auth-nonce:${nonce}`,
   );
@@ -279,12 +279,12 @@ export async function consumeBotRateLimit(
   maxRequests: number,
 ): Promise<boolean> {
   const key = `frostdex:bot-auth-rate:${bucket}`;
-  const count = await redisCommand("INCR", key);
+  const count = await tursoCommand("INCR", key);
   if (typeof count !== "number") {
-    throw new RedisStoreError(
+    throw new TursoStoreError(
       "Bot authentication rate limit storage is invalid.",
     );
   }
-  if (count === 1) await redisCommand("EXPIRE", key, "60");
+  if (count === 1) await tursoCommand("EXPIRE", key, "60");
   return count <= maxRequests;
 }

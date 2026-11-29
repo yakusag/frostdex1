@@ -12,7 +12,7 @@ import {
   saveOrderlyKey,
   type BotNetwork,
 } from "../../server/bot-store.js";
-import { RedisSetupError, RedisStoreError } from "../../server/redis.js";
+import { TursoSetupError, TursoStoreError } from "../../server/turso.js";
 
 type BotApiRequest = IncomingMessage & { body?: unknown };
 
@@ -30,7 +30,7 @@ function isNetworkEnabled(network: BotNetwork): boolean {
 
 function handleError(res: ServerResponse, error: unknown) {
   console.error("Background bot key request failed:", error);
-  if (error instanceof RedisSetupError || error instanceof RedisStoreError) {
+  if (error instanceof TursoSetupError || error instanceof TursoStoreError) {
     return sendJson(res, 503, { error: error.message });
   }
   return sendJson(res, 500, {

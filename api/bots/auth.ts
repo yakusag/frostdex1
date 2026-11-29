@@ -18,7 +18,7 @@ import {
   BotAuthSetupError,
 } from "../../server/bot-auth.js";
 import { consumeBotRateLimit } from "../../server/bot-store.js";
-import { RedisSetupError, RedisStoreError } from "../../server/redis.js";
+import { TursoSetupError, TursoStoreError } from "../../server/turso.js";
 
 type BotApiRequest = IncomingMessage & { body?: unknown };
 
@@ -30,8 +30,8 @@ function handleError(res: ServerResponse, error: unknown) {
   console.error("Background bot authentication failed:", error);
   if (
     error instanceof BotAuthSetupError ||
-    error instanceof RedisSetupError ||
-    error instanceof RedisStoreError
+    error instanceof TursoSetupError ||
+    error instanceof TursoStoreError
   ) {
     return sendJson(res, 503, { error: error.message });
   }

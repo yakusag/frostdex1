@@ -5,10 +5,10 @@ import {
   type SitePageId,
 } from "../shared/site-pages.js";
 import {
-  redisCommand,
-  RedisSetupError as AdminSetupError,
-  RedisStoreError as AdminStoreError,
-} from "./redis.js";
+  tursoCommand,
+  TursoSetupError as AdminSetupError,
+  TursoStoreError as AdminStoreError,
+} from "./turso.js";
 
 const PAGE_FLAGS_KEY = "frostdex:site-page-flags:v1";
 const ADMIN_NONCE_PREFIX = "frostdex:admin-nonce:";
@@ -22,7 +22,7 @@ function isPageFlags(value: unknown): value is SitePageFlags {
 }
 
 export async function getSitePageFlags(): Promise<SitePageFlags> {
-  const stored = await redisCommand("GET", PAGE_FLAGS_KEY);
+  const stored = await tursoCommand("GET", PAGE_FLAGS_KEY);
   if (stored === null) return DEFAULT_SITE_PAGE_FLAGS;
   if (typeof stored !== "string") {
     throw new AdminStoreError("Stored site settings are invalid.");
@@ -48,7 +48,7 @@ export async function setSitePageEnabled(
 ): Promise<SitePageFlags> {
   const current = await getSitePageFlags();
   const updated = { ...current, [pageId]: enabled };
-  const result = await redisCommand(
+  const result = await tursoCommand(
     "SET",
     PAGE_FLAGS_KEY,
     JSON.stringify(updated),
@@ -64,7 +64,7 @@ export async function saveAdminChallenge(
   address: string,
   message: string,
 ): Promise<void> {
-  const result = await redisCommand(
+  const result = await tursoCommand(
     "SET",
     `${ADMIN_NONCE_PREFIX}${nonce}`,
     JSON.stringify({ address, message }),
@@ -80,7 +80,7 @@ export async function saveAdminChallenge(
 export async function consumeAdminChallenge(
   nonce: string,
 ): Promise<{ address: string; message: string } | null> {
-  const stored = await redisCommand("GETDEL", `${ADMIN_NONCE_PREFIX}${nonce}`);
+  const stored = await tursoCommand("GETDEL", `${ADMIN_NONCE_PREFIX}${nonce}`);
   if (stored === null) return null;
   if (typeof stored !== "string") {
     throw new AdminStoreError("Stored admin challenge is invalid.");
@@ -113,12 +113,12 @@ export async function consumeAdminRateLimit(
   maxRequests: number,
 ): Promise<boolean> {
   const key = `frostdex:admin-rate:${bucket}`;
-  const count = await redisCommand("INCR", key);
+  const count = await tursoCommand("INCR", key);
   if (typeof count !== "number") {
     throw new AdminStoreError("Admin rate limit storage is invalid.");
   }
   if (count === 1) {
-    await redisCommand("EXPIRE", key, "60");
+    await tursoCommand("EXPIRE", key, "60");
   }
   return count <= maxRequests;
 }

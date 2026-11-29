@@ -2,7 +2,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { assertJsonRequest, isAllowedOrigin, readJsonBody, sendJson } from "../../server/admin-http.js";
 import { getBotSessionOwner } from "../../server/bot-auth.js";
 import { listBotConfigs, saveBotConfig } from "../../server/bot-store.js";
-import { redisCommand, RedisSetupError, RedisStoreError } from "../../server/redis.js";
+import { tursoCommand, TursoSetupError, TursoStoreError } from "../../server/turso.js";
 
 /**
  * GET /api/bots/rotation?network=testnet&id=ROT-XXXX
@@ -30,10 +30,10 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       if (!bot) return sendJson(res, 404, { error: "Bot not found for this account." });
       if (action === "close") {
         if (typeof positionId !== "string" || positionId.length > 100) return sendJson(res, 400, { error: "A valid position ID is required." });
-        const raw = await redisCommand("GET", `frostdex:rotation:state:${network}:${owner.toLowerCase()}:${id}`);
+        const raw = await tursoCommand("GET", `frostdex:rotation:state:${network}:${owner.toLowerCase()}:${id}`);
         const state = typeof raw === "string" ? JSON.parse(raw) : null;
         if (!state?.positions?.some((p: any) => p.id === positionId)) return sendJson(res, 404, { error: "Open position not found." });
-        await redisCommand("SET", `frostdex:rotation:command:${network}:${owner.toLowerCase()}:${id}`, JSON.stringify({ action: "close", positionId }), "EX", "60");
+        await tursoCommand("SET", `frostdex:rotation:command:${network}:${owner.toLowerCase()}:${id}`, JSON.stringify({ action: "close", positionId }), "EX", "60");
         return sendJson(res, 202, { queued: true, action, positionId });
       }
       const status = action === "pause" ? "paused" : action === "resume" ? "running" : "stopped";
@@ -41,7 +41,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       return sendJson(res, 200, { ok: true, status });
     } catch (error) {
       console.error("rotation control failed:", error);
-      if (error instanceof RedisSetupError || error instanceof RedisStoreError) return sendJson(res, 503, { error: error.message });
+      if (error instanceof TursoSetupError || error instanceof TursoStoreError) return sendJson(res, 503, { error: error.message });
       return sendJson(res, 500, { error: "Unable to update rotation controls." });
     }
   }
@@ -53,8 +53,8 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     return sendJson(res, 400, { error: "Invalid request." });
   }
   try {
-    const raw = await redisCommand("GET", `frostdex:rotation:state:${network}:${owner.toLowerCase()}:${id}`);
-    const lock = await redisCommand("GET", `frostdex:rotation:lock:${network}`);
+    const raw = await tursoCommand("GET", `frostdex:rotation:state:${network}:${owner.toLowerCase()}:${id}`);
+    const lock = await tursoCommand("GET", `frostdex:rotation:lock:${network}`);
     const state = typeof raw === "string" ? JSON.parse(raw) : null;
     return sendJson(res, 200, {
       state,
@@ -63,7 +63,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     });
   } catch (error) {
     console.error("rotation state failed:", error);
-    if (error instanceof RedisSetupError || error instanceof RedisStoreError) {
+    if (error instanceof TursoSetupError || error instanceof TursoStoreError) {
       return sendJson(res, 503, { error: error.message });
     }
     return sendJson(res, 500, { error: "Rotation state is temporarily unavailable." });
