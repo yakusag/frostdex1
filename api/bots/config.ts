@@ -14,6 +14,8 @@ import {
   type BotWorkerConfig,
 } from "../../server/bot-store.js";
 import { TursoSetupError, TursoStoreError } from "../../server/turso.js";
+import { decryptOrderlySecret } from "../../server/bot-key-vault.js";
+import { OrderlyClient } from "../../worker/orderly.js";
 
 type BotApiRequest = IncomingMessage & { body?: unknown };
 
@@ -135,6 +137,28 @@ export default async function handler(req: BotApiRequest, res: ServerResponse) {
         return sendJson(res, 409, {
           error:
             "Configure a read,trading Orderly key before running live bots.",
+        });
+      }
+
+      // A configured trading key is not proof that the account is funded.
+      // Check the actual Orderly free collateral before persisting RUNNING.
+      let freeCollateral: number;
+      try {
+        const secret = decryptOrderlySecret(key.encryptedSecret, ownerAddress, key.orderlyKey);
+        const client = new OrderlyClient(body.network, key.accountId, key.orderlyKey, secret);
+        const account = await client.request("GET", "/v1/positions");
+        freeCollateral = Number((account as any)?.data?.free_collateral);
+      } catch (error) {
+        console.error("Live rotation collateral preflight failed:", error);
+        return sendJson(res, 503, {
+          error: "Unable to verify Orderly free collateral. Live run was not started.",
+        });
+      }
+      if (!Number.isFinite(freeCollateral) || freeCollateral < body.investment) {
+        return sendJson(res, 409, {
+          error: `Insufficient Orderly free collateral. Available: ${Number.isFinite(freeCollateral) ? freeCollateral.toFixed(2) : "unknown"} USDC; required: ${body.investment.toFixed(2)} USDC. Live run was not started.`,
+          availableCollateral: Number.isFinite(freeCollateral) ? freeCollateral : null,
+          requiredCollateral: body.investment,
         });
       }
     }
