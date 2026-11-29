@@ -670,3 +670,95 @@ export function scoreCandidate(
     side = (m.distZ ?? 0) > 0 ? "SHORT" : "LONG";
   }
   let pSide = side === "LONG" ? m.pUp : 1 - m.pUp;
+  const directionalP = a ? fuseMultiTimeframe(m.pUp, a) : m.pUp;
+  pSide = clamp(side === "LONG" ? directionalP : 1 - directionalP, 0.001, 0.999);
+
+  const forecastSigma = Math.max(m.sigma, a?.forecastSigma ?? 0);
+  const slDist = Math.max(params.slPct / 100, forecastSigma * Math.sqrt(5));
+  const tpDist = slDist * params.tpR;
+  const baseHit = slDist / (slDist + tpDist);
+  const odds = (baseHit / (1 - baseHit)) * (pSide / (1 - pSide));
+  const pTP = odds / (1 + odds);
+  const notional = margin * params.leverage;
+  const fees = notional * 2 * (params.feeRate + params.slippage);
+  const expectedNet = pTP * notional * tpDist - (1 - pTP) * notional * slDist - fees;
+  const tauMin = clamp((slDist / Math.max(forecastSigma, 1e-9)) ** 2, 2, params.timeStopMin);
+
+  return {
+    symbol: m.symbol, side, pSide, pTP, slDist, tpDist, tauMin, margin,
+    expectedNet,
+    score: expectedNet / Math.max(margin * tauMin, 1e-9),
+    regime: a?.regime ?? "TRANSITION",
+    mtfAgreement: a?.mtfAgreement ?? 0,
+    volatilityRatio: a?.volatilityRatio ?? 1,
+    regimeConfidence: a?.regimeConfidence ?? 0,
+    cusumSignal: a?.cusumSignal ?? 0,
+    forecastSigma,
+    strategy,
+    conformalEligible: m.conformalEligible,
+    conformalThreshold: m.conformalThreshold,
+    conformalAlpha: m.conformalAlpha,
+    conformalCalibrationSamples: m.conformalCalibrationSamples,
+    conformalCalibrated: m.conformalCalibrated,
+    changePointProbability: a?.changePointProbability,
+    expectedRegimeMinutes: a?.expectedRegimeMinutes,
+  };
+}
+
+export function rankCandidates(
+  markets: MarketInput[],
+  margin: number,
+  params: RotationParams,
+): Candidate[] {
+  return markets
+    .filter((m) => m.conformalEligible !== false)
+    .map((m) => scoreCandidate(m, margin, params))
+    .filter((candidate) => Number.isFinite(candidate.score) && candidate.expectedNet > 0)
+    .sort((a, b) => b.score - a.score);
+}
+
+// ----------------------------------------------------------- exits
+
+export interface Position {
+  id: string;
+  symbol: string;
+  side: "LONG" | "SHORT";
+  entry: number;
+  qty: number;
+  margin: number;
+  slDist: number;
+  tpDist: number;
+  openedAt: number;
+  entryFee: number;
+  peak: number;
+  score: number;
+  live: boolean;
+  markPrice?: number;
+  unrealizedPnl?: number;
+  recommendation?: "HOLD" | "CLOSE" | "PAUSE" | "STOP";
+  recommendationReason?: string;
+}
+
+export const dirOf = (side: "LONG" | "SHORT") => (side === "LONG" ? 1 : -1);
+
+export function unrealized(pos: Position, price: number) {
+  return (price - pos.entry) * pos.qty * dirOf(pos.side);
+}
+
+export function evaluateExit(
+  pos: Position,
+  price: number,
+  now: number,
+  params: RotationParams,
+): string | null {
+  const dir = dirOf(pos.side);
+  const move = ((price - pos.entry) / pos.entry) * dir;
+  const peakMove = ((pos.peak - pos.entry) / pos.entry) * dir;
+  if (move >= pos.tpDist) return "take_profit";
+  if (move <= -pos.slDist) return "stop_loss";
+  if (peakMove >= pos.slDist && peakMove - move >= pos.slDist * 0.7) {
+    return "trailing_stop";
+  }
+  if (now - pos.openedAt >= params.timeStopMin * 60_000) return "time_stop";
+  return null;
+}
