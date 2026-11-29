@@ -25,6 +25,7 @@ import {
   BOT_TAKER_FEE_RATE,
   computeATR,
   getDcaIntervalMs,
+  getBasePrecisionFromTick,
   getLongLiquidationPrice,
   getRemainingBotBudget,
   getGridDecision,
@@ -135,14 +136,32 @@ function isValidSymbolOrderRules(value: unknown): value is SymbolOrderRules {
     Number.isFinite(Number(rules.min_notional)) && Number(rules.min_notional) >= 0;
 }
 
+function normalizeSymbolOrderRules(value: unknown): SymbolOrderRules | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const rules = value as Record<string, unknown>;
+  const baseTick = Number(rules.base_tick);
+  const suppliedPrecision = Number(rules.base_dp);
+  const baseDp = Number.isFinite(suppliedPrecision) && suppliedPrecision >= 0
+    ? suppliedPrecision
+    : getBasePrecisionFromTick(baseTick);
+  const normalized = {
+    base_dp: baseDp,
+    base_tick: baseTick,
+    base_min: Number(rules.base_min),
+    min_notional: Number(rules.min_notional),
+  };
+  return isValidSymbolOrderRules(normalized) ? normalized : undefined;
+}
+
 function useOrderlySymbolRules(
   symbol: string,
-  sdkRules?: SymbolOrderRules,
+  sdkRules?: Partial<SymbolOrderRules>,
 ): SymbolOrderRules | undefined {
   const [apiRules, setApiRules] = useState<SymbolOrderRules | undefined>();
+  const normalizedSdkRules = normalizeSymbolOrderRules(sdkRules);
 
   useEffect(() => {
-    if (isValidSymbolOrderRules(sdkRules)) {
+    if (normalizedSdkRules) {
       setApiRules(undefined);
       return;
     }
@@ -209,7 +228,7 @@ function useOrderlySymbolRules(
     sdkRules?.min_notional,
   ]);
 
-  return isValidSymbolOrderRules(sdkRules) ? sdkRules : apiRules;
+  return normalizedSdkRules ?? apiRules;
 }
 
 type PaperBotUpdate = Partial<
@@ -1109,7 +1128,7 @@ function BotLiveEngine({
   const { state: accountState } = useAccount();
   const { freeCollateral } = useCollateral();
   const symbolInfo = useSymbolInfo(bot.symbol);
-  const symbolRules = useOrderlySymbolRules(bot.symbol, symbolInfo?.());
+  const symbolRules = useOrderlySymbolRules(bot.symbol, symbolInfo);
   const feed = useOrderlyFeed(bot.symbol);
 
   useEffect(() => {
@@ -1546,7 +1565,7 @@ function BotPaperEngine({
 }) {
   const feed = useOrderlyFeed(bot.symbol);
   const symbolInfo = useSymbolInfo(bot.symbol);
-  const symbolRules = useOrderlySymbolRules(bot.symbol, symbolInfo?.());
+  const symbolRules = useOrderlySymbolRules(bot.symbol, symbolInfo);
   const simulationLeverage = getBotLeverage(bot);
 
   useEffect(() => {
@@ -1752,7 +1771,7 @@ function BotSimulationEngine({
 }) {
   const feed = useOrderlyFeed(bot.symbol);
   const symbolInfo = useSymbolInfo(bot.symbol);
-  const symbolRules = useOrderlySymbolRules(bot.symbol, symbolInfo?.());
+  const symbolRules = useOrderlySymbolRules(bot.symbol, symbolInfo);
   const positionRef = useRef<BotPosition | null>(bot.position ?? null);
   const realizedPnlRef = useRef(bot.realizedPnl ?? 0);
   const lastEvaluationRef = useRef(0);

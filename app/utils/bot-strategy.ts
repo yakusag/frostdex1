@@ -1,5 +1,17 @@
 import type { Candle } from "@/components/BotChart";
 
+export function getBasePrecisionFromTick(value: unknown): number {
+  const tick = Number(value);
+  if (!Number.isFinite(tick) || tick <= 0) return Number.NaN;
+  const text = tick.toString().toLowerCase();
+  const [coefficient, exponentText] = text.split("e");
+  const decimals = coefficient.includes(".")
+    ? coefficient.length - coefficient.indexOf(".") - 1
+    : 0;
+  const exponent = exponentText ? Number(exponentText) : 0;
+  return Math.max(0, decimals - exponent);
+}
+
 export const BOT_TAKER_FEE_RATE = 0.0005;
 export const BOT_MAINTENANCE_MARGIN_RATE = 0.005;
 
