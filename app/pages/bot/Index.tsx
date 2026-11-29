@@ -3247,7 +3247,7 @@ export default function BotPage() {
                                   ? "Scanning Orderly perpetual markets..."
                                   : bot.sniperAlert
                                     ? `${bot.sniperAlert.kind} · ${symbolDisplay(bot.sniperAlert.symbol)} · ${bot.sniperAlert.changePct >= 0 ? "+" : ""}${bot.sniperAlert.changePct.toFixed(2)}% · volume ${bot.sniperAlert.volumeRatio.toFixed(1)}× · $${bot.sniperAlert.price.toLocaleString()} · ${new Date(bot.sniperAlert.candleTime).toLocaleString()}`
-                                    : `Scanning ${bot.sniperMarketCount ?? "all"} active markets · waiting for an 8% pump or 5% drop with 3× volume. Keep this page open.`}
+                                    : `Scanning ${bot.sniperMarketCount ?? "all"} active markets · waiting for a 2.5% one-hour pump or 2% drawdown with 1.5× relative volume. Keep this page open.`}
                             </div>
                           )}
                           {isRunning && bot.strategy === "rotation" && (
