@@ -50,7 +50,7 @@ function Stat({ label, value, tone }: { label: string; value: string; tone?: "up
 export default function RotationPage() {
   const { state: account } = useAccount();
   const { wallet } = useWalletConnector();
-  const address = account.address;
+  const address = account.address ?? wallet?.accounts?.[0]?.address;
 
   const [network, setNetwork] = useState<Network>("mainnet");
   const [live, setLive] = useState(false);
