@@ -194,32 +194,73 @@ export default function RotationPage() {
       if (!connectedAddress || connectedAddress.toLowerCase() !== address.toLowerCase()) {
         throw new Error("The connected wallet does not match the signed-in Orderly account.");
       }
-      const chainInfoResponse = await fetch("https://api.orderly.org/v1/public/chain_info?broker_id=frostdex");
-      const chainInfo = await chainInfoResponse.json() as {
-        data?: {
-          chains?: {
-            chain_id?: number | string;
-            chain_name?: string;
-            name?: string;
-            chain_type?: string;
-            chainType?: string;
-            rpc_url?: string;
-            rpc_urls?: string[];
-            explorer_url?: string;
-            native_token?: { name?: string; symbol?: string; decimals?: number };
-            nativeToken?: { name?: string; symbol?: string; decimals?: number };
-          }[];
-        };
+      type OrderlyChainInfo = {
+        chain_id?: number | string;
+        chain_name?: string;
+        name?: string;
+        chain_type?: string;
+        chainType?: string;
+        network?: string;
+        network_type?: string;
+        environment?: string;
+        is_testnet?: boolean;
+        testnet?: boolean;
+        rpc_url?: string;
+        rpc_urls?: string[];
+        explorer_url?: string;
+        native_token?: { name?: string; symbol?: string; decimals?: number };
+        nativeToken?: { name?: string; symbol?: string; decimals?: number };
       };
-      if (!chainInfoResponse.ok) throw new Error("Unable to load Orderly supported chains.");
-      const supportedEvmChains = (chainInfo.data?.chains ?? []).filter((item) => {
+      type ChainInfoEnvelope = {
+        data?: { chains?: OrderlyChainInfo[]; rows?: OrderlyChainInfo[] } | OrderlyChainInfo[];
+        chains?: OrderlyChainInfo[];
+        rows?: OrderlyChainInfo[];
+        message?: string;
+        error?: string;
+      };
+      const fetchChainInfo = async (url: string) => {
+        const response = await fetch(url);
+        const body = await response.json() as ChainInfoEnvelope;
+        if (!response.ok) {
+          throw new Error(body.message || body.error || `Orderly chain-info request failed (HTTP ${response.status}).`);
+        }
+        const data = body.data;
+        const rows = Array.isArray(data) ? data : data?.chains ?? data?.rows ?? body.chains ?? body.rows ?? [];
+        return rows;
+      };
+      let chainRows: OrderlyChainInfo[] = [];
+      try {
+        chainRows = await fetchChainInfo("https://api.orderly.org/v1/public/chain_info?broker_id=frostdex");
+      } catch (error) {
+        console.warn("Orderly broker-specific chain list failed:", error);
+      }
+      // Some Orderly deployments return the global chain list when the broker
+      // filter is absent; use it only if the broker-specific response is empty.
+      if (chainRows.length === 0) {
+        chainRows = await fetchChainInfo("https://api.orderly.org/v1/public/chain_info");
+      }
+      const supportedEvmChains = chainRows.filter((item) => {
         const id = Number(item.chain_id);
-        const name = `${item.chain_name ?? item.name ?? ""} ${item.chain_type ?? item.chainType ?? ""}`;
-        return Number.isSafeInteger(id) && id > 0 && !/solana/i.test(name) &&
-          (!item.chain_type && !item.chainType || /evm|ethereum/i.test(`${item.chain_type ?? item.chainType}`));
+        const name = item.chain_name ?? item.name ?? "";
+        const type = `${item.chain_type ?? item.chainType ?? ""}`.toLowerCase();
+        const environment = `${item.network ?? ""} ${item.network_type ?? ""} ${item.environment ?? ""}`.toLowerCase();
+        const isTestnet = item.is_testnet === true || item.testnet === true ||
+          /testnet|sepolia|goerli|devnet/.test(environment);
+        const isSolana = /solana/.test(name.toLowerCase()) || /sol/.test(type) || id === 900900900;
+        const isEvm = /evm|ethereum/.test(type) || (!type && !isSolana);
+        return Number.isSafeInteger(id) && id > 0 && !isTestnet && !isSolana && isEvm;
       });
       const supportedChainIds = supportedEvmChains.map((item) => Number(item.chain_id));
-      if (supportedChainIds.length === 0) throw new Error("Orderly did not return any supported EVM Mainnet chains.");
+      if (supportedChainIds.length === 0) {
+        const sample = chainRows.slice(0, 3).map((item) => ({
+          id: item.chain_id,
+          name: item.chain_name ?? item.name,
+          type: item.chain_type ?? item.chainType,
+          network: item.network ?? item.network_type ?? item.environment,
+        }));
+        console.error("Orderly returned no EVM Mainnet chains:", sample);
+        throw new Error("Orderly returned chain data, but no EVM Mainnet chains could be identified. Check the Orderly broker chain configuration.");
+      }
 
       const readChainId = async () => {
         const value = await provider.request({ method: "eth_chainId" });
