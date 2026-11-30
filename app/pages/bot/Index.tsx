@@ -28,6 +28,7 @@ import {
   getBasePrecisionFromTick,
   getLongLiquidationPrice,
   getRemainingBotBudget,
+  getMinimumAllocationToTrade,
   getGridDecision,
   getDcaDecision,
   getRotationDecision,
@@ -302,6 +303,15 @@ function getConfiguredGridBound(value: string | number | undefined) {
   if (value === undefined || value === "" || value === "auto") return undefined;
   const parsed = Number(value);
   return Number.isFinite(parsed) ? parsed : undefined;
+}
+
+// Shown on running paper bots that can never open a position: their allocation is below the exchange
+// minimum order once sized at the bot's share and leverage (the order is otherwise dropped silently).
+function getAllocationNote(bot: BotConfig, minOrderNotional = 10) {
+  const leverage = getBotLeverage(bot);
+  const needed = getMinimumAllocationToTrade(bot.strategy, leverage, minOrderNotional);
+  if (!(needed > 0) || bot.investment >= needed) return null;
+  return `Allocation too small to open a trade at ${leverage}x: each position uses only a share of it, which is below the minimum order (assumed $${minOrderNotional}). It needs about $${Math.ceil(needed)} or more leverage.`;
 }
 
 function getBotLeverage(bot: BotConfig) {
@@ -3265,6 +3275,21 @@ export default function BotPage() {
                                   : "Connecting to live market data..."}
                             </div>
                           )}
+                          {isRunning &&
+                            !isLive &&
+                            (bot.strategy === "trend" ||
+                              bot.strategy === "rotation") &&
+                            getAllocationNote(bot) && (
+                              <div
+                                style={{
+                                  fontSize: 11,
+                                  color: "#f0b90b",
+                                  marginTop: 4,
+                                }}
+                              >
+                                {getAllocationNote(bot)}
+                              </div>
+                            )}
                         </div>
                       </div>
 
@@ -3651,6 +3676,27 @@ export default function BotPage() {
               <div style={{ marginTop: 5, fontSize: 11, color: "rgba(180,190,210,0.55)" }}>
                 Minimum 10 USDT. Enter any amount above the minimum; each bot uses its own allocation.
               </div>
+              {(() => {
+                const needsFull = strategy === "trend" || strategy === "rotation";
+                const needed = getMinimumAllocationToTrade(
+                  strategy,
+                  selectedLeverage,
+                  minimumOrderNotional > 0 ? minimumOrderNotional : 10,
+                  Number(dcaAmount),
+                );
+                const applies = needsFull || liveMode;
+                if (!applies || !(needed > 0) || Number(investment) >= needed) return null;
+                return (
+                  <div
+                    aria-live="polite"
+                    style={{ fontSize: 11, color: "#f0b90b", marginTop: 4 }}
+                  >
+                    {strategy === "dca"
+                      ? `At ${selectedLeverage}x each DCA buy must be at least $${needed.toFixed(2)} to meet the exchange minimum order.`
+                      : `At ${selectedLeverage}x this bot needs an allocation of about $${Math.ceil(needed)} to open a trade (each position uses a share of it and must reach the minimum order). With less it will stay idle. Raise the allocation or the leverage.`}
+                  </div>
+                );
+              })()}
               {liveMode &&
                 strategy !== "dca" &&
                 strategy !== "sniper" &&

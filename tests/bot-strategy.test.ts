@@ -39,3 +39,31 @@ test("RSI remains neutral when prices are completely flat", () => {
   const rsi = computeRSI(candles, 14);
   assert.equal(rsi[29], 50);
 });
+
+import { getMinimumAllocationToTrade, BOT_TAKER_FEE_RATE } from "../app/utils/bot-strategy.ts";
+
+test("minimum allocation: default 1x leverage needs much more than the 10 USDT form minimum", () => {
+  const near = (a: number, b: number) => Math.abs(a - b) < 0.1;
+  assert.ok(near(getMinimumAllocationToTrade("trend", 1, 10), 40.02));
+  assert.ok(near(getMinimumAllocationToTrade("rotation", 1, 10), 66.7));
+  assert.ok(near(getMinimumAllocationToTrade("sniper", 1, 10), 100.05));
+  assert.ok(near(getMinimumAllocationToTrade("rotation", 5, 10), 13.37));
+  assert.equal(getMinimumAllocationToTrade("grid", 1, 0), 0);
+});
+
+test("minimum allocation matches the actual sizing rule: trades at the threshold, drops just below it", () => {
+  const share: Record<string, number> = { trend: 0.25, rotation: 0.15 };
+  for (const strategy of ["trend", "rotation"]) {
+    for (const lev of [1, 2, 5]) {
+      const need = getMinimumAllocationToTrade(strategy, lev, 10);
+      const notional = (budget: number) => (budget * share[strategy]) / (1 / lev + BOT_TAKER_FEE_RATE);
+      assert.ok(notional(need * 1.001) >= 10, `${strategy} ${lev}x should trade at ${need.toFixed(2)}`);
+      assert.ok(notional(need * 0.99) < 10, `${strategy} ${lev}x must be dropped below ${need.toFixed(2)}`);
+    }
+  }
+});
+
+test("minimum allocation: DCA is about the per-buy amount, default 10 USDT at 1x is just short of the minimum order", () => {
+  assert.ok(getMinimumAllocationToTrade("dca", 1, 10, 10) > 0);
+  assert.equal(getMinimumAllocationToTrade("dca", 1, 10, 12), 0);
+});
