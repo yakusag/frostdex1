@@ -1175,6 +1175,7 @@ function BotLiveEngine({
   const positionRef = useRef<BotPosition | null>(initialPosition);
   const realizedPnlRef = useRef(initialRealizedPnl);
   const lastEvalRef = useRef(0);
+  const lastEntryCandleRef = useRef<number | null>(null);
   const [pendingOrder, setPendingOrder] = useState<PendingOrder | null>(null);
   const balanceAlertedRef = useRef(false);
   const lastDcaBuyRef = useRef(bot.dcaLastBuyAt ?? 0);
@@ -1299,6 +1300,9 @@ function BotLiveEngine({
         balanceAlertedRef.current = false;
         order.qty = quantity.toFixed(symbolRules.base_dp);
         if (order.position) order.position.qty = quantity;
+      }
+      if (order.side === "BUY") {
+        lastEntryCandleRef.current = feed.candles[getLastClosedTrendCandleIndex(feed.candles)]?.t ?? null;
       }
       setPendingOrder(order);
     };
@@ -1645,7 +1649,7 @@ function BotPaperEngine({
         ? getRotationDecision(candles, last, false)
         : getTrendDecision(candles, last, false);
 
-      if (decision.buy) {
+      if (newClosedCandle && decision.buy) {
         const stopDistance =
           atr[last] * normalizeTrendParameter(bot.params.stopAtr, 2);
         const riskBudget = remainingBudget * (bot.strategy === "rotation" ? 0.005 : 0.01);
@@ -1748,6 +1752,7 @@ function BotSimulationEngine({
   const positionRef = useRef<BotPosition | null>(bot.position ?? null);
   const realizedPnlRef = useRef(bot.realizedPnl ?? 0);
   const lastEvaluationRef = useRef(0);
+  const lastEntryCandleRef = useRef<number | null>(null);
   const lastDcaBuyRef = useRef(bot.dcaLastBuyAt ?? 0);
 
   useEffect(() => {
@@ -1890,7 +1895,12 @@ function BotSimulationEngine({
     }
 
     let nextPosition = position;
-    if (shouldBuy && buyMarginBudget > 0) {
+    const entryCandleTime = candles[lastClosed].t;
+    if (
+      shouldBuy &&
+      buyMarginBudget > 0 &&
+      lastEntryCandleRef.current !== entryCandleTime
+    ) {
       const quantity = getOrderQuantity(buyNotional, price, symbolRules);
       if (
         quantity === null ||
@@ -1916,6 +1926,7 @@ function BotSimulationEngine({
             }
           : { entryPrice: price, quantity };
       positionRef.current = nextPosition;
+      lastEntryCandleRef.current = entryCandleTime;
       realizedPnlRef.current -= quantity * price * BOT_TAKER_FEE_RATE;
       if (bot.strategy === "dca") lastDcaBuyRef.current = now;
       onTradeExecuted({
