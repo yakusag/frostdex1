@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { getBasePrecisionFromTick, getRemainingBotBudget, getTrendDecision, getGridDecision, getDcaDecision, getSignalDecision } from "../app/utils/bot-strategy.ts";
+import { computeRSI, getBasePrecisionFromTick, getRemainingBotBudget, getTrendDecision, getGridDecision, getDcaDecision, getSignalDecision } from "../app/utils/bot-strategy.ts";
 import type { Candle } from "../app/components/BotChart.tsx";
 function makeCandles(count: number, closeAt: (i: number) => number): Candle[] {
   return Array.from({ length: count }, (_, i) => { const close=closeAt(i), previous=i?closeAt(i-1):close;
@@ -31,4 +31,11 @@ test("DCA never opens a new buy before its configured interval", () => {
   const candles = makeCandles(100, (i) => 100 + i * 0.12);
   const decision = getDcaDecision(candles, 99, false, false, 0);
   assert.equal(decision.buy, false);
+});
+
+
+test("RSI remains neutral when prices are completely flat", () => {
+  const candles = makeCandles(30, () => 100);
+  const rsi = computeRSI(candles, 14);
+  assert.equal(rsi[29], 50);
 });
