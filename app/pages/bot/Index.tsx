@@ -1301,9 +1301,8 @@ function BotLiveEngine({
         order.qty = quantity.toFixed(symbolRules.base_dp);
         if (order.position) order.position.qty = quantity;
       }
-      if (order.side === "BUY") {
-        lastEntryCandleRef.current = feed.candles[getLastClosedTrendCandleIndex(feed.candles)]?.t ?? null;
-      }
+      lastEntryCandleRef.current =
+        feed.candles[getLastClosedTrendCandleIndex(feed.candles)]?.t ?? null;
       setPendingOrder(order);
     };
 
@@ -1939,6 +1938,7 @@ function BotSimulationEngine({
         live: false,
       });
     } else if (shouldSell && position) {
+      lastEntryCandleRef.current = entryCandleTime;
       realizedPnlRef.current +=
         (exitPrice - position.entryPrice) * position.quantity -
         exitPrice *
