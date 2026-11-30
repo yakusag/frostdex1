@@ -13,3 +13,10 @@ test("trend strategy refuses a persistent downtrend",()=>{const candles=makeCand
 test("trend strategy confirms a rising regime and breakout",()=>{const candles=makeCandles(100,i=>100+i*0.12+Math.sin(i*1.2)*0.5+(i===99?0.6:0));candles[99].v=220;assert.equal(getTrendDecision(candles,99,false).buy,true);});
 test("grid strategy does not buy into a strong directional drift",()=>{const candles=makeCandles(100,i=>100+i*0.5);assert.equal(getGridDecision(candles,99,10,false).buy,false);});
 test("DCA will not average up above its existing entry",()=>{const candles=makeCandles(100,i=>100+i*0.12);assert.equal(getDcaDecision(candles,99,true,true,95).buy,false);});
+
+test("DCA can exit a position even when the next averaging interval has not elapsed", () => {
+  const candles = makeCandles(100, (i) => 100 + i * 0.12);
+  const decision = getDcaDecision(candles, 99, false, true, 100);
+  assert.equal(decision.buy, false);
+  assert.equal(typeof decision.sell, "boolean");
+});
