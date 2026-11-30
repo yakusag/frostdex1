@@ -18,5 +18,5 @@ test("DCA can exit a position even when the next averaging interval has not elap
   const candles = makeCandles(100, (i) => 100 + i * 0.12);
   const decision = getDcaDecision(candles, 99, false, true, 100);
   assert.equal(decision.buy, false);
-  assert.equal(typeof decision.sell, "boolean");
+  assert.equal(decision.sell, true);
 });
