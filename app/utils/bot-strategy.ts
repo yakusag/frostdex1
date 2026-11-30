@@ -299,16 +299,17 @@ export function getGridDecision(
   const trendDrift = Math.abs(ema50[index] - ema50[index - 10]) / atr;
   const rangeRegime = trendDrift <= 2.25 && current.c >= lower && current.c <= upper;
   const reclaim = current.c > current.o && current.c >= previous.c && rsi[index] > rsi[index - 1];
+  const gridEdge = Math.max(0.25, Math.min(0.4, 0.1 + 2 / gridCount));
   return {
-    buy: !hasPosition && rangeRegime && position <= 0.32 && reclaim && rsi[index] <= 56,
-    sell: hasPosition && (position >= 0.68 || (rsi[index] >= 60 && current.c > previous.c)),
+    buy: !hasPosition && rangeRegime && position <= gridEdge && reclaim && rsi[index] <= 56,
+    sell: hasPosition && (position >= 1 - gridEdge || (rsi[index] >= 60 && current.c > previous.c)),
   };
 }
 
 export function getDcaDecision(
   candles: Candle[], index: number, intervalElapsed: boolean, hasPosition: boolean, entryPrice = 0,
 ) {
-  if (index < 50 || index >= candles.length || !intervalElapsed) return { buy: false, sell: false };
+  if (index < 50 || index >= candles.length) return { buy: false, sell: false };
   const rsi = computeRSI(candles, 14), ema20 = computeEMA(candles, 20), ema50 = computeEMA(candles, 50);
   const atr = computeATR(candles, 14)[index];
   const current = candles[index], previous = candles[index - 1];
