@@ -1,22 +1,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { getBasePrecisionFromTick, getRemainingBotBudget } from "../app/utils/bot-strategy.ts";
-
-test("Orderly base tick converts to the correct quantity precision", () => {
-  assert.equal(getBasePrecisionFromTick(0.001), 3);
-  assert.equal(getBasePrecisionFromTick(0.00001), 5);
-  assert.equal(getBasePrecisionFromTick(1e-8), 8);
-  assert.equal(getBasePrecisionFromTick(1), 0);
-});
-
-test("invalid base tick cannot produce a quantity precision", () => {
-  assert.equal(Number.isNaN(getBasePrecisionFromTick(0)), true);
-  assert.equal(Number.isNaN(getBasePrecisionFromTick("invalid")), true);
-});
-
-test("simulation budget never exceeds allocation or falls below zero", () => {
-  assert.equal(getRemainingBotBudget(100, 10, 5), 100);
-  assert.equal(getRemainingBotBudget(100, -80, -10), 10);
-  assert.equal(getRemainingBotBudget(100, -120, 0), 0);
-  assert.equal(getRemainingBotBudget(0, 0, 0), 0);
-});
+import { getBasePrecisionFromTick, getRemainingBotBudget, getTrendDecision, getGridDecision, getDcaDecision } from "../app/utils/bot-strategy.ts";
+import type { Candle } from "../app/components/BotChart.tsx";
+function makeCandles(count: number, closeAt: (i: number) => number): Candle[] {
+  return Array.from({ length: count }, (_, i) => { const close=closeAt(i), previous=i?closeAt(i-1):close;
+    return {t:i*900_000,o:previous,h:Math.max(previous,close)*1.002,l:Math.min(previous,close)*0.998,c:close,v:100+(i%7)*5}; });
+}
+test("Orderly base tick converts to the correct quantity precision",()=>{assert.equal(getBasePrecisionFromTick(0.001),3);assert.equal(getBasePrecisionFromTick(0.00001),5);assert.equal(getBasePrecisionFromTick(1e-8),8);assert.equal(getBasePrecisionFromTick(1),0);});
+test("invalid base tick cannot produce a quantity precision",()=>{assert.equal(Number.isNaN(getBasePrecisionFromTick(0)),true);assert.equal(Number.isNaN(getBasePrecisionFromTick("invalid")),true);});
+test("simulation budget never exceeds allocation or falls below zero",()=>{assert.equal(getRemainingBotBudget(100,10,5),100);assert.equal(getRemainingBotBudget(100,-80,-10),10);assert.equal(getRemainingBotBudget(100,-120,0),0);assert.equal(getRemainingBotBudget(0,0,0),0);});
+test("trend strategy refuses a persistent downtrend",()=>{const candles=makeCandles(100,i=>200-i*0.4);assert.deepEqual(getTrendDecision(candles,99,false),{buy:false,sell:false});});
+test("trend strategy confirms a rising regime and breakout",()=>{const candles=makeCandles(100,i=>100+i*0.12+Math.sin(i*1.2)*0.5+(i===99?0.6:0));candles[99].v=220;assert.equal(getTrendDecision(candles,99,false).buy,true);});
+test("grid strategy does not buy into a strong directional drift",()=>{const candles=makeCandles(100,i=>100+i*0.5);assert.equal(getGridDecision(candles,99,10,false).buy,false);});
+test("DCA will not average up above its existing entry",()=>{const candles=makeCandles(100,i=>100+i*0.12);assert.equal(getDcaDecision(candles,99,true,true,95).buy,false);});
