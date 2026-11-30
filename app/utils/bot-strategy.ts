@@ -177,6 +177,43 @@ export function getSignalDecision(
 }
 
 
+/**
+ * Trend-following entry/exit model: EMA regime, directional movement,
+ * ATR-normalized breakout/pullback confirmation and bounded RSI momentum.
+ * The caller supplies a completed-candle index for both paper and live modes.
+ */
+export function getTrendDecision(candles: Candle[], index: number, hasPosition: boolean) {
+  if (index < 51 || index >= candles.length) return { buy: false, sell: false };
+  const ema20 = computeEMA(candles, 20);
+  const ema50 = computeEMA(candles, 50);
+  const rsi = computeRSI(candles, 14);
+  const atr = computeATR(candles, 14);
+  const current = candles[index];
+  const previous = candles[index - 1];
+  const atrValue = atr[index];
+  if (!Number.isFinite(atrValue) || atrValue <= 0) return { buy: false, sell: false };
+  let positiveDm = 0;
+  let negativeDm = 0;
+  for (let i = index - 13; i <= index; i++) {
+    const up = candles[i].h - candles[i - 1].h;
+    const down = candles[i - 1].l - candles[i].l;
+    if (up > down && up > 0) positiveDm += up;
+    else if (down > up && down > 0) negativeDm += down;
+  }
+  const directionalTotal = positiveDm + negativeDm;
+  const directionalBias = directionalTotal > 0 ? (positiveDm - negativeDm) / directionalTotal : 0;
+  const recentHigh = Math.max(...candles.slice(index - 20, index).map((c) => c.h));
+  const breakout = current.c > recentHigh && current.c > current.o;
+  const pullbackReclaim = current.l <= ema20[index] + atrValue * 0.2 &&
+    current.c > ema20[index] && current.c > previous.c && current.c > current.o;
+  const trendUp = ema20[index] > ema50[index] && ema50[index] > ema50[index - 5] &&
+    current.c > ema50[index] && directionalBias >= 0.12;
+  const buy = !hasPosition && trendUp && (breakout || pullbackReclaim) && rsi[index] >= 48 && rsi[index] <= 70;
+  const sell = hasPosition && (ema20[index] < ema50[index] || current.c < ema50[index] - atrValue * 0.5 ||
+    (rsi[index] < 42 && current.c < previous.c));
+  return { buy, sell };
+}
+
 export function getRotationDecision(
   candles: Candle[],
   index: number,
@@ -239,73 +276,53 @@ export function getSignalDecisionFromIndicators(
 }
 
 export function getGridDecision(
-  candles: Candle[],
-  index: number,
-  gridCount: number,
-  hasPosition: boolean,
-  lowerBound?: number,
-  upperBound?: number,
+  candles: Candle[], index: number, gridCount: number, hasPosition: boolean,
+  lowerBound?: number, upperBound?: number,
 ) {
   if (index < 50 || index >= candles.length || gridCount < 2) return { buy: false, sell: false };
-  const history = candles.slice(Math.max(0, index - 100), index);
-  const hasConfiguredRange = lowerBound !== undefined && upperBound !== undefined &&
+  const history = candles.slice(Math.max(0, index - 80), index);
+  const configured = lowerBound !== undefined && upperBound !== undefined &&
     Number.isFinite(lowerBound) && Number.isFinite(upperBound) && lowerBound < upperBound;
-  const lower = hasConfiguredRange && lowerBound !== undefined ? lowerBound : Math.min(...history.map((c) => c.l));
-  const upper = hasConfiguredRange && upperBound !== undefined ? upperBound : Math.max(...history.map((c) => c.h));
+  const quantile = (values: number[], q: number) => {
+    const sorted = [...values].filter(Number.isFinite).sort((a, b) => a - b);
+    return sorted.length ? sorted[Math.min(sorted.length - 1, Math.floor((sorted.length - 1) * q))] : Number.NaN;
+  };
+  const lower = configured ? lowerBound! : quantile(history.map((c) => c.c), 0.1);
+  const upper = configured ? upperBound! : quantile(history.map((c) => c.c), 0.9);
   const range = upper - lower;
-  const step = range / gridCount;
-  if (!Number.isFinite(step) || step <= 0 || candles[index].c < lower || candles[index].c > upper ||
-      candles[index - 1].c < lower || candles[index - 1].c > upper) return { buy: false, sell: false };
-  const previousLevel = Math.floor((candles[index - 1].c - lower) / step);
-  const currentLevel = Math.floor((candles[index].c - lower) / step);
-  const rsi = computeRSI(candles, 14);
-  const ema50 = computeEMA(candles, 50);
-  const mildOrPositiveTrend = ema50[index] >= ema50[index - 5] * 0.99;
-  const gridTouchAndReclaim =
-    candles[index].l <= lower + range * 0.7 &&
-    candles[index].c > candles[index].o &&
-    candles[index].c >= candles[index - 1].c;
+  if (!Number.isFinite(range) || range <= 0) return { buy: false, sell: false };
+  const current = candles[index], previous = candles[index - 1];
+  const position = (current.c - lower) / range;
+  const rsi = computeRSI(candles, 14), ema50 = computeEMA(candles, 50);
+  const atr = computeATR(candles, 14)[index];
+  if (!Number.isFinite(atr) || atr <= 0) return { buy: false, sell: false };
+  const trendDrift = Math.abs(ema50[index] - ema50[index - 10]) / atr;
+  const rangeRegime = trendDrift <= 2.25 && current.c >= lower && current.c <= upper;
+  const reclaim = current.c > current.o && current.c >= previous.c && rsi[index] > rsi[index - 1];
   return {
-    buy:
-      !hasPosition && (currentLevel < previousLevel || gridTouchAndReclaim) &&
-      candles[index].c <= lower + range * 0.8 && rsi[index] <= 56 &&
-      rsi[index] > rsi[index - 1] && mildOrPositiveTrend,
-    sell:
-      hasPosition && currentLevel > previousLevel &&
-      candles[index].c >= lower + range * 0.3 && rsi[index] >= 52,
+    buy: !hasPosition && rangeRegime && position <= 0.32 && reclaim && rsi[index] <= 56,
+    sell: hasPosition && (position >= 0.68 || (rsi[index] >= 60 && current.c > previous.c)),
   };
 }
 
 export function getDcaDecision(
-  candles: Candle[],
-  index: number,
-  intervalElapsed: boolean,
-  hasPosition: boolean,
-  entryPrice = 0,
+  candles: Candle[], index: number, intervalElapsed: boolean, hasPosition: boolean, entryPrice = 0,
 ) {
-  if (index < 50 || index >= candles.length) return { buy: false, sell: false };
-  const rsi = computeRSI(candles, 14);
-  const ema20 = computeEMA(candles, 20);
-  const ema50 = computeEMA(candles, 50);
-  const current = candles[index];
-  const previous = candles[index - 1];
-  const trendConfirmed = ema20[index] > ema50[index] && ema50[index] >= ema50[index - 4] * 0.995;
-  const touchedFastAverage = current.l <= ema20[index] * 1.006;
-  const controlledPullback =
-    current.c <= ema20[index] * 1.012 &&
-    current.c >= ema50[index] * 0.975;
-  const bullishReclaim =
-    current.c > current.o &&
-    current.c >= previous.c &&
-    current.c >= ema20[index] * 0.99;
-  return {
-    buy:
-      intervalElapsed && trendConfirmed &&
-      (touchedFastAverage || controlledPullback) &&
-      bullishReclaim && rsi[index] >= 32 && rsi[index] <= 62,
-    sell: hasPosition && entryPrice > 0 &&
-      (current.c >= entryPrice * 1.03 || rsi[index] >= 68 || ema20[index] < ema50[index]),
-  };
+  if (index < 50 || index >= candles.length || !intervalElapsed) return { buy: false, sell: false };
+  const rsi = computeRSI(candles, 14), ema20 = computeEMA(candles, 20), ema50 = computeEMA(candles, 50);
+  const atr = computeATR(candles, 14)[index];
+  const current = candles[index], previous = candles[index - 1];
+  if (!Number.isFinite(atr) || atr <= 0) return { buy: false, sell: false };
+  const trendConfirmed = ema20[index] > ema50[index] && ema50[index] >= ema50[index - 4] * 0.997;
+  const pullback = current.l <= ema20[index] + atr * 0.15 && current.c >= ema50[index] - atr * 0.65 &&
+    current.c <= ema20[index] + atr * 0.35;
+  const reclaim = current.c > current.o && current.c >= previous.c && rsi[index] >= 38 && rsi[index] <= 62;
+  const notAveragingUp = !hasPosition || (entryPrice > 0 && current.c <= entryPrice - atr * 0.35);
+  const buy = trendConfirmed && pullback && reclaim && notAveragingUp;
+  const adaptiveTarget = entryPrice > 0 ? Math.max(entryPrice * 0.015, atr * 1.5) : 0;
+  const sell = hasPosition && entryPrice > 0 && (current.c >= entryPrice + adaptiveTarget || rsi[index] >= 70 ||
+    ema20[index] < ema50[index] || current.c < ema50[index] - atr);
+  return { buy, sell };
 }
 
 export function getDcaIntervalMs(interval: unknown) {
