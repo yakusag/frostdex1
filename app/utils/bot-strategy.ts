@@ -126,7 +126,12 @@ export function computeRSI(candles: Candle[], period = 14): number[] {
     const loss = change < 0 ? -change : 0;
     avgGain = (avgGain * (period - 1) + gain) / period;
     avgLoss = (avgLoss * (period - 1) + loss) / period;
-    rsi[i] = avgLoss === 0 ? 100 : 100 - 100 / (1 + avgGain / avgLoss);
+    rsi[i] =
+      avgLoss === 0
+        ? avgGain === 0
+          ? 50
+          : 100
+        : 100 - 100 / (1 + avgGain / avgLoss);
   }
   return rsi;
 }
