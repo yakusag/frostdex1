@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { getBasePrecisionFromTick, getRemainingBotBudget, getTrendDecision, getGridDecision, getDcaDecision } from "../app/utils/bot-strategy.ts";
+import { getBasePrecisionFromTick, getRemainingBotBudget, getTrendDecision, getGridDecision, getDcaDecision, getSignalDecision } from "../app/utils/bot-strategy.ts";
 import type { Candle } from "../app/components/BotChart.tsx";
 function makeCandles(count: number, closeAt: (i: number) => number): Candle[] {
   return Array.from({ length: count }, (_, i) => { const close=closeAt(i), previous=i?closeAt(i-1):close;
@@ -19,4 +19,10 @@ test("DCA can exit a position even when the next averaging interval has not elap
   const decision = getDcaDecision(candles, 99, false, true, 100);
   assert.equal(decision.buy, false);
   assert.equal(decision.sell, true);
+});
+
+test("signal strategy rejects weak or missing volume confirmation", () => {
+  const candles = makeCandles(100, (i) => 100 + i * 0.1 + Math.sin(i * 1.2) * 0.4);
+  candles[99].v = 0;
+  assert.equal(getSignalDecision(candles, 99, {}, false).buy, false);
 });
