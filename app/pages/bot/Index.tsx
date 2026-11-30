@@ -1334,6 +1334,7 @@ function BotLiveEngine({
         !!positionRef.current,
         getConfiguredGridBound(bot.params.lower),
         getConfiguredGridBound(bot.params.upper),
+        positionRef.current?.entryPrice ?? 0,
       );
       shouldBuy = decision.buy;
       shouldSell = decision.sell;
@@ -1844,6 +1845,7 @@ function BotSimulationEngine({
         !!position,
         getConfiguredGridBound(bot.params.lower),
         getConfiguredGridBound(bot.params.upper),
+        position?.entryPrice ?? 0,
       );
       shouldBuy = decision.buy;
       shouldSell = decision.sell;

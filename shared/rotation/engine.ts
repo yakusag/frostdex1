@@ -652,6 +652,9 @@ export interface Candidate {
  * pTP is the barrier-hit probability: for a driftless walk P(hit +a before -b)
  * = b/(a+b); the model's odds for the chosen side tilt it multiplicatively.
  */
+const REVERSION_WEIGHT = 0.5; // share of the reversion prior in the blended probability
+const REVERSION_PRIOR_SLOPE = 0.6;
+
 export function scoreCandidate(
   m: MarketInput,
   margin: number,
@@ -669,9 +672,20 @@ export function scoreCandidate(
   if (strategy === "MEAN_REVERSION" && Math.abs(m.distZ ?? 0) >= 1.5) {
     side = (m.distZ ?? 0) > 0 ? "SHORT" : "LONG";
   }
-  let pSide = side === "LONG" ? m.pUp : 1 - m.pUp;
   const directionalP = a ? fuseMultiTimeframe(m.pUp, a) : m.pUp;
-  pSide = clamp(side === "LONG" ? directionalP : 1 - directionalP, 0.001, 0.999);
+  const modelPSide = side === "LONG" ? directionalP : 1 - directionalP;
+  // The probability must describe the side actually traded. For a reversion trade the model may
+  // disagree (it says "up" while price is stretched far above its mean). Taking the model's opposite
+  // probability alone made every reversion trade negative-EV whenever it disagreed, so the strategy
+  // could never fire. Blend it with a reversion prior that grows with the stretch: a stronger stretch
+  // lifts confidence, a disagreeing model still lowers it (heuristic weights, not a fitted edge).
+  let pSide = modelPSide;
+  if (strategy === "MEAN_REVERSION") {
+    const stretch = Math.abs(m.distZ ?? 0);
+    const reversionPrior = sigmoid(REVERSION_PRIOR_SLOPE * (stretch - 1));
+    pSide = REVERSION_WEIGHT * reversionPrior + (1 - REVERSION_WEIGHT) * modelPSide;
+  }
+  pSide = clamp(pSide, 0.001, 0.999);
 
   const forecastSigma = Math.max(m.sigma, a?.forecastSigma ?? 0);
   const slDist = Math.max(params.slPct / 100, forecastSigma * Math.sqrt(5));

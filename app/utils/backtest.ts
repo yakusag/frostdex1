@@ -138,6 +138,7 @@ export function runBacktest(
         position > 0,
         params.lower,
         params.upper,
+        position > 0 ? entryPrice : 0,
       );
       shouldBuy = decision.buy;
       shouldSell = decision.sell;

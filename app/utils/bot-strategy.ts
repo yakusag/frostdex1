@@ -314,11 +314,21 @@ export function getSignalDecisionFromIndicators(
   };
 }
 
+/**
+ * Grid cycling. The [lower, upper] range (configured, or the 10th-90th percentile of the last 80
+ * closes) is split into `gridCount` equal steps. The bot buys when a candle wicks down to a grid line
+ * in the lower half of the range and closes back above it (a bounce off a grid level), and sells one
+ * full grid step above its entry (or in the top quarter of the range, or when the range breaks down).
+ * It holds ONE lot at a time: this is grid cycling, not a ladder of resting limit orders.
+ * When one step is too small to cover round-trip fees it does not trade.
+ */
 export function getGridDecision(
   candles: Candle[], index: number, gridCount: number, hasPosition: boolean,
-  lowerBound?: number, upperBound?: number,
+  lowerBound?: number, upperBound?: number, entryPrice = 0,
 ) {
-  if (index < 50 || index >= candles.length || gridCount < 2) return { buy: false, sell: false };
+  if (index < 50 || index >= candles.length || !Number.isFinite(gridCount) || gridCount < 2) {
+    return { buy: false, sell: false };
+  }
   const history = candles.slice(Math.max(0, index - 80), index);
   const configured = lowerBound !== undefined && upperBound !== undefined &&
     Number.isFinite(lowerBound) && Number.isFinite(upperBound) && lowerBound < upperBound;
@@ -331,18 +341,32 @@ export function getGridDecision(
   const range = upper - lower;
   if (!Number.isFinite(range) || range <= 0) return { buy: false, sell: false };
   const current = candles[index], previous = candles[index - 1];
-  const position = (current.c - lower) / range;
   const rsi = computeRSI(candles, 14), ema50 = computeEMA(candles, 50);
   const atr = computeATR(candles, 14)[index];
   if (!Number.isFinite(atr) || atr <= 0) return { buy: false, sell: false };
+
+  const step = range / gridCount;
+  const position = (current.c - lower) / range;
   const trendDrift = Math.abs(ema50[index] - ema50[index - 10]) / atr;
   const rangeRegime = trendDrift <= 2.25 && current.c >= lower && current.c <= upper;
+  // round trip costs 2 taker fees: a step must clear them with margin to be worth trading
+  const stepCoversFees = step / current.c >= 3 * BOT_TAKER_FEE_RATE;
+
+  // grid line at or just below the close, and whether this candle bounced off it
+  const level = lower + Math.floor((current.c - lower) / step) * step;
+  const bouncedOffLevel = current.l <= level + atr * 0.1 && current.c > level;
+  const levelPosition = (level - lower) / range;
   const reclaim = current.c > current.o && current.c >= previous.c && rsi[index] > rsi[index - 1];
-  const gridEdge = Math.max(0.25, Math.min(0.4, 0.1 + 2 / gridCount));
-  return {
-    buy: !hasPosition && rangeRegime && position <= gridEdge && reclaim && rsi[index] <= 56,
-    sell: hasPosition && (position >= 1 - gridEdge || (rsi[index] >= 60 && current.c > previous.c)),
-  };
+
+  const buy = !hasPosition && rangeRegime && stepCoversFees && bouncedOffLevel &&
+    levelPosition <= 0.5 && reclaim && rsi[index] <= 56;
+
+  const reachedNextGrid = entryPrice > 0 && current.c >= entryPrice + step;
+  const upperZone = position >= 0.75;
+  const rangeBroken = current.c < lower - atr;
+  const momentumExit = rsi[index] >= 60 && current.c > previous.c && (entryPrice <= 0 || current.c > entryPrice);
+  const sell = hasPosition && (reachedNextGrid || upperZone || rangeBroken || momentumExit);
+  return { buy, sell };
 }
 
 export function getDcaDecision(
