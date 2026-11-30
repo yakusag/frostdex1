@@ -26,3 +26,9 @@ test("signal strategy rejects weak or missing volume confirmation", () => {
   candles[99].v = 0;
   assert.equal(getSignalDecision(candles, 99, {}, false).buy, false);
 });
+
+test("DCA never opens a new buy before its configured interval", () => {
+  const candles = makeCandles(100, (i) => 100 + i * 0.12);
+  const decision = getDcaDecision(candles, 99, false, false, 0);
+  assert.equal(decision.buy, false);
+});
