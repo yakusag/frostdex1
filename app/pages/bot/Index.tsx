@@ -31,6 +31,7 @@ import {
   getGridDecision,
   getDcaDecision,
   getRotationDecision,
+  getTrendDecision,
   getSniperAlert,
   getSignalDecision,
   normalizeSimulationLeverage,
@@ -1341,18 +1342,9 @@ function BotLiveEngine({
       const stopAtr = normalizeTrendParameter(bot.params.stopAtr, 2);
       const rewardRisk = normalizeTrendParameter(bot.params.rewardRisk, 2.5);
       const position = managedPosition;
-      const decision = bot.strategy === "rotation" ? getRotationDecision(candles, lastClosed, !!position) : getSignalDecision(
-        candles,
-        lastClosed,
-        {
-          rsiPeriod: Number(bot.params.rsi) || 14,
-          rsiOversold: Number(bot.params.rsiOversold) || 35,
-          rsiOverbought: Number(bot.params.rsiOverbought) || 68,
-          emaFast: Number(bot.params.emaFast) || 9,
-          emaSlow: Number(bot.params.ema) || 21,
-        },
-        !!position,
-      );
+      const decision = bot.strategy === "rotation"
+        ? getRotationDecision(candles, lastClosed, !!position)
+        : getTrendDecision(candles, lastClosed, !!position);
       const riskExit =
         !!position &&
         (price <= position.stopPrice || price >= position.targetPrice);
@@ -1615,18 +1607,9 @@ function BotPaperEngine({
       ) {
         exitPrice = position.targetPrice;
       } else if (newClosedCandle) {
-        const decision = getSignalDecision(
-          candles,
-          last,
-          {
-            rsiPeriod: Number(bot.params.rsi) || 14,
-            rsiOversold: Number(bot.params.rsiOversold) || 35,
-            rsiOverbought: Number(bot.params.rsiOverbought) || 68,
-            emaFast: Number(bot.params.emaFast) || 9,
-            emaSlow: Number(bot.params.ema) || 21,
-          },
-          true,
-        );
+        const decision = bot.strategy === "rotation"
+          ? getRotationDecision(candles, last, true)
+          : getTrendDecision(candles, last, true);
         if (decision.sell) exitPrice = price;
       }
 
@@ -1652,18 +1635,7 @@ function BotPaperEngine({
       const atr = computeATR(candles, 14);
       const decision = bot.strategy === "rotation"
         ? getRotationDecision(candles, last, false)
-        : getSignalDecision(
-            candles,
-            last,
-            {
-              rsiPeriod: Number(bot.params.rsi) || 14,
-              rsiOversold: Number(bot.params.rsiOversold) || 35,
-              rsiOverbought: Number(bot.params.rsiOverbought) || 68,
-              emaFast: Number(bot.params.emaFast) || 9,
-              emaSlow: Number(bot.params.ema) || 21,
-            },
-            false,
-          );
+        : getTrendDecision(candles, last, false);
 
       if (decision.buy) {
         const stopDistance =
