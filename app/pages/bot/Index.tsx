@@ -992,9 +992,12 @@ function OrderSubmitter({
       reject("Connect your Orderly wallet before placing a live bot order.");
       return;
     }
-    if (!Number.isFinite(freeCollateral) || freeCollateral <= 0) {
+    if (
+      pending.side === "BUY" &&
+      (!Number.isFinite(freeCollateral) || freeCollateral <= 0)
+    ) {
       reject(
-        "Live bot orders are blocked because your Orderly account has no available collateral. Deposit supported collateral first.",
+        "Live bot entries are blocked because your Orderly account has no available collateral. Deposit supported collateral first.",
       );
       return;
     }
@@ -1041,9 +1044,10 @@ function OrderSubmitter({
           return;
         }
         if (
-          !Number.isFinite(latestCollateral) ||
-          latestCollateral <= 0 ||
-          (pending.side === "BUY" && requiredCollateral > latestCollateral)
+          pending.side === "BUY" &&
+          (!Number.isFinite(latestCollateral) ||
+            latestCollateral <= 0 ||
+            requiredCollateral > latestCollateral)
         ) {
           onInsufficientBalance(
             "The live order was blocked because available Orderly collateral changed before submission.",
