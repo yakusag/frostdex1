@@ -345,7 +345,7 @@ export function getDcaDecision(
     current.c <= ema20[index] + atr * 0.35;
   const reclaim = current.c > current.o && current.c >= previous.c && rsi[index] >= 38 && rsi[index] <= 62;
   const notAveragingUp = !hasPosition || (entryPrice > 0 && current.c <= entryPrice - atr * 0.35);
-  const buy = trendConfirmed && pullback && reclaim && notAveragingUp;
+  const buy = intervalElapsed && trendConfirmed && pullback && reclaim && notAveragingUp;
   const adaptiveTarget = entryPrice > 0 ? Math.max(entryPrice * 0.015, atr * 1.5) : 0;
   const sell = hasPosition && entryPrice > 0 && (current.c >= entryPrice + adaptiveTarget || rsi[index] >= 70 ||
     ema20[index] < ema50[index] || current.c < ema50[index] - atr);
