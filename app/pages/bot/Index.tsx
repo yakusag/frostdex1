@@ -629,8 +629,12 @@ async function scanOrderlyRotationMarkets(): Promise<RotationMarketSnapshot> {
           const averageVolume = candles.slice(last - 20, last)
             .reduce((sum, candle) => sum + Math.max(0, candle.v), 0) / 20;
           const volumeRatio = averageVolume > 0 ? candles[last].v / averageVolume : 0;
-          if (!Number.isFinite(momentum) || momentum <= 0.05 || momentum > 4 || volumeRatio < 0.65) continue;
-          candidates.push({ symbol: market, score: momentum * 4 + Math.min(volumeRatio, 3) });
+          const atr = computeATR(candles, 14)[last];
+          const volatilityPct = close > 0 && atr > 0 ? (atr / close) * 100 : 0;
+          const riskAdjustedMomentum = volatilityPct > 0 ? momentum / volatilityPct : 0;
+          if (!Number.isFinite(momentum) || momentum <= 0.05 || momentum > 4 ||
+              !Number.isFinite(riskAdjustedMomentum) || riskAdjustedMomentum < 0.35 || volumeRatio < 0.8) continue;
+          candidates.push({ symbol: market, score: riskAdjustedMomentum * 3 + Math.min(volumeRatio, 3) * 1.5 });
         } catch (error) {
           console.warn(`AI Capital Rotation could not scan ${market}:`, error);
         }
