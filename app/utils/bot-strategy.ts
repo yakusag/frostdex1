@@ -90,13 +90,17 @@ export function getSniperAlert(
   const drawdownPct = ((current.c - recentHigh) / recentHigh) * 100;
   const ema20 = computeEMA(candles, 20);
   const ema50 = computeEMA(candles, 50);
+  const rsi = computeRSI(candles, 14);
+  const atr = computeATR(candles, 14)[index];
+  if (!Number.isFinite(atr) || atr <= 0) return null;
   const closeLocation = (current.c - current.l) / candleRange;
   const risingTrend = ema20[index] > ema50[index] && ema20[index] >= ema20[index - 3];
   const fallingTrend = ema20[index] < ema50[index] && ema20[index] <= ema20[index - 3];
-  if (changePct >= thresholds.pumpPct && risingTrend && current.c > current.o && closeLocation >= 0.65) {
+  const notOverextended = current.c <= ema20[index] + atr * 1.8;
+  if (changePct >= thresholds.pumpPct && risingTrend && notOverextended && rsi[index] >= 52 && rsi[index] <= 78 && current.c > current.o && closeLocation >= 0.65) {
     return { kind: "PUMP", symbol, price: current.c, changePct, volumeRatio, candleTime: current.t };
   }
-  if (drawdownPct <= -thresholds.dumpPct && fallingTrend && current.c < current.o && closeLocation <= 0.35 && current.c < candles[index - 1].c) {
+  if (drawdownPct <= -thresholds.dumpPct && fallingTrend && rsi[index] <= 48 && current.c < current.o && closeLocation <= 0.35 && current.c < candles[index - 1].c) {
     return { kind: "DUMP", symbol, price: current.c, changePct: drawdownPct, volumeRatio, candleTime: current.t };
   }
   return null;
@@ -170,10 +174,24 @@ export function getSignalDecision(
   const emaFast = computeEMA(candles, emaFastPeriod);
   const emaSlow = computeEMA(candles, emaSlowPeriod);
   const emaTrend = computeEMA(candles, 50);
-  return getSignalDecisionFromIndicators(
+  const base = getSignalDecisionFromIndicators(
     index, parameters, hasPosition, rsi, emaFast, emaSlow, emaTrend,
     candles.map((candle) => candle.c),
   );
+  if (!base.buy || hasPosition) return base;
+  const current = candles[index];
+  const averageVolume = candles.slice(index - 20, index)
+    .reduce((sum, candle) => sum + Math.max(0, candle.v), 0) / 20;
+  const volumeRatio = averageVolume > 0 ? current.v / averageVolume : 0;
+  const momentum3 = candles[index - 3]?.c > 0
+    ? (current.c / candles[index - 3].c) - 1
+    : 0;
+  const atr = computeATR(candles, 14)[index];
+  const bodyAtr = atr > 0 ? (current.c - current.o) / atr : -Infinity;
+  return {
+    buy: volumeRatio >= 0.7 && momentum3 > 0 && bodyAtr >= -0.05,
+    sell: base.sell,
+  };
 }
 
 
@@ -234,8 +252,16 @@ export function getRotationDecision(
   const averageVolume = candles.slice(index - 20, index)
     .reduce((sum, candle) => sum + Math.max(0, candle.v), 0) / 20;
   const volumeRatio = averageVolume > 0 ? candles[index].v / averageVolume : 0;
+  const atr = computeATR(candles, 14)[index];
+  const ema50 = computeEMA(candles, 50);
+  const volatilityPct = close > 0 && atr > 0 ? (atr / close) * 100 : Infinity;
+  const riskAdjustedMomentum = volatilityPct > 0 && Number.isFinite(volatilityPct)
+    ? momentum / volatilityPct
+    : 0;
   return {
-    buy: Number.isFinite(momentum) && momentum > 0.05 && momentum <= 4 && volumeRatio >= 0.65,
+    buy: Number.isFinite(momentum) && momentum > Math.max(0.05, volatilityPct * 0.12) &&
+      momentum <= 4 && volumeRatio >= 0.8 && riskAdjustedMomentum >= 0.35 &&
+      ema50[index] > ema50[index - 5],
     sell: decision.sell,
   };
 }
