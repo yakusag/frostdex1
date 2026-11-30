@@ -120,7 +120,15 @@ export function computeRSI(candles: Candle[], period = 14): number[] {
 
   let avgGain = gainSum / period;
   let avgLoss = lossSum / period;
-  for (let i = period; i < candles.length; i++) {
+  // The seed already contains the first `period` changes (indices 1..period), so
+  // Wilder smoothing starts at period + 1; starting at `period` counted that change twice.
+  rsi[period] =
+    avgLoss === 0
+      ? avgGain === 0
+        ? 50
+        : 100
+      : 100 - 100 / (1 + avgGain / avgLoss);
+  for (let i = period + 1; i < candles.length; i++) {
     const change = candles[i].c - candles[i - 1].c;
     const gain = change > 0 ? change : 0;
     const loss = change < 0 ? -change : 0;
