@@ -1,14 +1,22 @@
 // Backtests use the Bot-page decision helpers and the shared Capital Rotation model.
 import {
+  Kalman1D,
+  adaptiveConformalDecision,
   analyzeMarket,
-  conformalDecision,
   featuresAt,
+  fuseMultiTimeframe,
   normalizeParams as normalizeRotationParams,
   predictPUp,
   scoreCandidate,
   sigma1m,
+  smoothedP,
   trainEnsemble,
 } from "../../shared/rotation/engine";
+import {
+  newHorizonCalibrationBucket,
+  queueHorizonForecast,
+  resolveHorizonForecasts,
+} from "../../shared/rotation/horizon-calibration";
 import type { Candle, Signal } from "../components/BotChart";
 import {
   BOT_TAKER_FEE_RATE,
@@ -34,7 +42,7 @@ export type Strategy =
   | "sniper"
   | "rotation"
   | "capitalRotation";
-export type Timeframe = "15m" | "1h" | "4h" | "1d";
+export type Timeframe = "1m" | "15m" | "1h" | "4h" | "1d";
 
 export interface BacktestResult {
   totalReturn: number;
@@ -121,7 +129,9 @@ export function runBacktest(
       ? candles.map(({ t, o, h, l, c, v }) => ({ t, o, h, l, c, v }))
       : [];
   let rotationModel: ReturnType<typeof trainEnsemble> = null;
-  let lastRotationTrainIndex = -100;
+  let lastRotationTrainIndex = -30;
+  const rotationKalman = new Kalman1D();
+  const rotationCalibration = newHorizonCalibrationBucket();
 
   const openPosition = (
     marginBudget: number,
@@ -168,6 +178,79 @@ export function runBacktest(
     let exitPrice = c.c;
     let wasLiquidated = false;
     let rotationCandidate: ReturnType<typeof scoreCandidate> | null = null;
+    if (strategy === "capitalRotation") {
+      const history = rotationCandles.slice(0, i);
+      if (
+        history.length >= 270 &&
+        (!rotationModel || i - lastRotationTrainIndex >= 30)
+      ) {
+        const trained = trainEnsemble(
+          history.slice(-720),
+          rotationParams.trees,
+          rotationParams.eta,
+          history[history.length - 1].t,
+        );
+        if (trained) {
+          rotationModel = trained;
+          lastRotationTrainIndex = i;
+        }
+      }
+
+      resolveHorizonForecasts(rotationCalibration, history, c.t, 60_000);
+      if (rotationModel && history.length > 0) {
+        const x = featuresAt(history, history.length - 1);
+        const analysis = analyzeMarket(history);
+        if (x && analysis) {
+          const rawProbability = predictPUp(rotationModel, x);
+          const pUp = smoothedP(
+            rotationKalman,
+            fuseMultiTimeframe(rawProbability, analysis),
+          );
+          const conformal = adaptiveConformalDecision(
+            rotationCalibration.adaptive,
+            pUp,
+            rotationModel.conformalQ ?? 1,
+          );
+          queueHorizonForecast(
+            rotationCalibration,
+            10,
+            {
+              candleTime: history[history.length - 1].t,
+              close: history[history.length - 1].c,
+              pUp,
+            },
+            60_000,
+            conformal.threshold,
+          );
+          const baseMargin = Math.min(
+            cash / (1 + rotationParams.feeRate),
+            (cash + reservedMargin) / rotationParams.maxPositions,
+          );
+          const candidate = scoreCandidate(
+            {
+              symbol: "BACKTEST",
+              price: c.o,
+              pUp,
+              sigma: sigma1m(history),
+              analysis,
+              distZ: x[0],
+              conformalEligible: conformal.eligible,
+              conformalSetSize: conformal.setSize,
+              conformalIncludeUp: conformal.includeUp,
+              conformalIncludeDown: conformal.includeDown,
+            },
+            baseMargin,
+            rotationParams,
+          );
+          if (
+            candidate.conformalEligible &&
+            candidate.score > rotationParams.minScore
+          ) {
+            rotationCandidate = candidate;
+          }
+        }
+      }
+    }
 
     if (strategy === "signal") {
       // Same decision function as the live signal bot (EMA50 trend filter, volume/momentum confirmation).
@@ -234,6 +317,7 @@ export function runBacktest(
         const stopHit = positionSide === 1 ? c.l <= stop : c.h >= stop;
         const targetHit = positionSide === 1 ? c.h >= target : c.l <= target;
         const timeframeMinutes = {
+          "1m": 1,
           "15m": 15,
           "1h": 60,
           "4h": 240,
@@ -254,55 +338,7 @@ export function runBacktest(
           exitPrice = c.c;
         }
       } else {
-        // Use only completed candles before this bar, then fill at its open.
-        const history = rotationCandles.slice(0, i);
-        if (
-          history.length >= 270 &&
-          (!rotationModel || i - lastRotationTrainIndex >= 100)
-        ) {
-          rotationModel = trainEnsemble(
-            history,
-            rotationParams.trees,
-            rotationParams.eta,
-            history[history.length - 1].t,
-          );
-          lastRotationTrainIndex = i;
-        }
-        if (rotationModel) {
-          const x = featuresAt(history, history.length - 1);
-          const analysis = analyzeMarket(history);
-          if (x && analysis) {
-            const pUp = predictPUp(rotationModel, x);
-            const conformal = conformalDecision(rotationModel, pUp);
-            const baseMargin = Math.min(
-              cash / (1 + rotationParams.feeRate),
-              (cash + reservedMargin) / rotationParams.maxPositions,
-            );
-            const candidate = scoreCandidate(
-              {
-                symbol: "BACKTEST",
-                price: c.o,
-                pUp,
-                sigma: sigma1m(history),
-                analysis,
-                distZ: x[0],
-                conformalEligible: conformal.eligible,
-                conformalSetSize: conformal.setSize,
-                conformalIncludeUp: conformal.includeUp,
-                conformalIncludeDown: conformal.includeDown,
-              },
-              baseMargin,
-              rotationParams,
-            );
-            if (
-              candidate.conformalEligible &&
-              candidate.score > rotationParams.minScore
-            ) {
-              shouldBuy = true;
-              rotationCandidate = candidate;
-            }
-          }
-        }
+        shouldBuy = rotationCandidate !== null;
       }
     }
 
@@ -474,6 +510,7 @@ export function runBacktest(
     returns.reduce((a, r) => a + (r - meanR) ** 2, 0) / returns.length,
   );
   const periodsPerYear: Record<Timeframe, number> = {
+    "1m": 525_600,
     "15m": 35_040,
     "1h": 8_760,
     "4h": 2_190,

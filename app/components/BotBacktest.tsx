@@ -18,8 +18,9 @@ const SYMBOLS = [
 ];
 
 const MAX_BACKTEST_CANDLES = 1000;
-const TIMEFRAMES: Timeframe[] = ["15m", "1h", "4h", "1d"];
+const TIMEFRAMES: Timeframe[] = ["1m", "15m", "1h", "4h", "1d"];
 const TIMEFRAME_MS: Record<Timeframe, number> = {
+  "1m": 60 * 1000,
   "15m": 15 * 60 * 1000,
   "1h": 60 * 60 * 1000,
   "4h": 4 * 60 * 60 * 1000,
@@ -102,7 +103,11 @@ export default function BotBacktest({
 }: Props) {
   const [symbol, setSymbol] = useState(defaultSymbol);
   const [tf, setTf] = useState<Timeframe>(
-    defaultStrategy === "sniper" ? "15m" : "1h",
+    defaultStrategy === "sniper"
+      ? "15m"
+      : defaultStrategy === "capitalRotation"
+        ? "1m"
+        : "1h",
   );
   const [strategy, setStrategy] = useState<Strategy>(defaultStrategy);
   const [investment, setInvestment] = useState(1000);
@@ -261,16 +266,24 @@ export default function BotBacktest({
               <button
                 key={t}
                 onClick={() => setTf(t)}
-                disabled={strategy === "sniper" && t !== "15m"}
+                disabled={
+                  (strategy === "sniper" && t !== "15m") ||
+                  (strategy === "capitalRotation" && t !== "1m")
+                }
                 style={{
                   ...btnSm,
                   background:
                     tf === t ? "rgba(56,224,248,0.15)" : "rgb(20,24,30)",
                   border: `1px solid ${tf === t ? "rgba(56,224,248,0.4)" : "rgba(30,36,50,1)"}`,
                   color: tf === t ? "#38e0f8" : "rgba(180,190,210,0.6)",
-                  opacity: strategy === "sniper" && t !== "15m" ? 0.4 : 1,
+                  opacity:
+                    (strategy === "sniper" && t !== "15m") ||
+                    (strategy === "capitalRotation" && t !== "1m")
+                      ? 0.4
+                      : 1,
                   cursor:
-                    strategy === "sniper" && t !== "15m"
+                    (strategy === "sniper" && t !== "15m") ||
+                    (strategy === "capitalRotation" && t !== "1m")
                       ? "not-allowed"
                       : "pointer",
                 }}
@@ -299,6 +312,7 @@ export default function BotBacktest({
                 onClick={() => {
                   setStrategy(s);
                   if (s === "sniper") setTf("15m");
+                  if (s === "capitalRotation") setTf("1m");
                 }}
                 style={{
                   ...btnSm,
@@ -652,9 +666,10 @@ export default function BotBacktest({
               color: "rgba(180,190,210,0.55)",
             }}
           >
-            Walk-forward Capital Rotation model with a 10-candle horizon; at
-            least 270 candles to train. Single-symbol approximation, not the
-            live 1m multi-market ranking.
+            This strategy is calibrated for 1m candles (10-minute forecast
+            horizon); other timeframes are disabled to avoid misleading results.
+            At least 270 completed candles are needed. Single-symbol
+            approximation, not the live multi-market ranking.
           </span>
         )}
       </div>

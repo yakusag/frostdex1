@@ -10,6 +10,7 @@ export const BINANCE_SYMBOLS: Record<string, string> = {
 };
 
 const TF_LIMIT: Record<string, number> = {
+  "1m": 1000,
   "15m": 1000,
   "1h": 1000,
   "4h": 1000,
@@ -17,6 +18,7 @@ const TF_LIMIT: Record<string, number> = {
 };
 
 const TF_MILLISECONDS: Record<string, number> = {
+  "1m": 60 * 1000,
   "15m": 15 * 60 * 1000,
   "1h": 60 * 60 * 1000,
   "4h": 4 * 60 * 60 * 1000,
@@ -46,7 +48,7 @@ export interface BinanceFeedResult {
 export function useBinanceFeed(
   symbol: string,
   timeframe: string,
-  liveEnabled = false
+  liveEnabled = false,
 ): BinanceFeedResult {
   const [candles, setCandles] = useState<Candle[]>([]);
   const [latestPrice, setLatestPrice] = useState<number | null>(null);
@@ -74,7 +76,7 @@ export function useBinanceFeed(
 
     fetch(
       `https://api.binance.com/api/v3/klines?symbol=${binanceSymbol}&interval=${timeframe}&limit=${limit}`,
-      { signal: ctrl.signal }
+      { signal: ctrl.signal },
     )
       .then((r) => {
         if (!r.ok) throw new Error(`HTTP ${r.status}`);
@@ -105,7 +107,9 @@ export function useBinanceFeed(
   // Fetch historical klines on symbol/tf change
   useEffect(() => {
     fetchCandles();
-    return () => { abortRef.current?.abort(); };
+    return () => {
+      abortRef.current?.abort();
+    };
   }, [fetchCandles]);
 
   // WebSocket for live candle updates
@@ -163,5 +167,12 @@ export function useBinanceFeed(
     };
   }, [liveEnabled, binanceSymbol, timeframe, limit]);
 
-  return { candles, latestPrice, loading, error, wsConnected, refetch: fetchCandles };
+  return {
+    candles,
+    latestPrice,
+    loading,
+    error,
+    wsConnected,
+    refetch: fetchCandles,
+  };
 }

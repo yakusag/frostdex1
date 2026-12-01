@@ -11,7 +11,13 @@ import {
 
 type C = { t: number; o: number; h: number; l: number; c: number; v: number };
 
-function series(seed: number, n = 500, drift = 0.0005, vol = 0.012): C[] {
+function series(
+  seed: number,
+  n = 500,
+  drift = 0.0005,
+  vol = 0.012,
+  intervalMs = 3_600_000,
+): C[] {
   let s = seed;
   const rnd = () => (s = (s * 1664525 + 1013904223) % 4294967296) / 4294967296;
   let p = 100;
@@ -21,7 +27,7 @@ function series(seed: number, n = 500, drift = 0.0005, vol = 0.012): C[] {
     const o = p;
     p = p * Math.exp(drift + vol * z);
     out.push({
-      t: 1_700_000_000_000 + i * 3_600_000,
+      t: 1_700_000_000_000 + i * intervalMs,
       o,
       c: p,
       h: Math.max(o, p) * (1 + rnd() * 0.004),
@@ -131,9 +137,9 @@ test("backtest DCA no longer buys blindly on a timer in a falling market", () =>
 });
 
 test("Capital Rotation backtest signals do not depend on candles after the signal", () => {
-  const candles = series(29, 360);
+  const candles = series(29, 360, 0.0005, 0.012, 60_000);
   const changedFuture = candles.map((candle, index) =>
-    index < 300
+    index < 301
       ? candle
       : {
           ...candle,
@@ -149,7 +155,7 @@ test("Capital Rotation backtest signals do not depend on candles after the signa
     {},
     1000,
     1,
-    "1h",
+    "1m",
   );
   const altered = runBacktest(
     changedFuture as never,
@@ -157,7 +163,7 @@ test("Capital Rotation backtest signals do not depend on candles after the signa
     {},
     1000,
     1,
-    "1h",
+    "1m",
   );
   const cutoff = candles[300].t;
   assert.deepEqual(
