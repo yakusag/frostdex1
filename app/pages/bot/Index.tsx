@@ -42,7 +42,12 @@ import {
   resolveFrame,
   type FramePreference,
 } from "@/utils/frames";
-import { computeRiskSizedNotional, getEffectiveLeverage } from "@/utils/sizing";
+import {
+  computeRiskSizedNotional,
+  getDcaExecutionMarginBudget,
+  getEffectiveLeverage,
+  getOrderQuantityForNotional,
+} from "@/utils/sizing";
 import type { SniperAlert } from "@/utils/bot-strategy";
 import {
   getLastClosedTrendCandleIndex,
@@ -348,31 +353,6 @@ function getBotConfigKey(
     ),
     params: strategyParams,
   });
-}
-
-function getOrderQuantity(
-  targetNotional: number,
-  price: number,
-  rules: SymbolOrderRules,
-) {
-  if (
-    !Number.isFinite(targetNotional) ||
-    targetNotional <= 0 ||
-    !Number.isFinite(price) ||
-    price <= 0
-  ) {
-    return null;
-  }
-
-  const step = rules.base_tick || 10 ** -rules.base_dp;
-  const minimumQuantity = Math.max(rules.base_min, rules.min_notional / price);
-  const quantity =
-    Math.ceil(Math.max(targetNotional / price, minimumQuantity) / step) * step;
-  const roundedQuantity = Number(quantity.toFixed(rules.base_dp));
-
-  return Number.isFinite(roundedQuantity) && roundedQuantity > 0
-    ? roundedQuantity
-    : null;
 }
 
 function getOrderQuantityDown(quantity: number, rules: SymbolOrderRules) {
@@ -1295,6 +1275,19 @@ function BotLiveEngine({
           ? Math.min(remainingBudget * 0.1, strategyBudget)
           : Math.min(remainingBudget * 0.15, strategyBudget);
     const buyMarginBudget = Math.min(requestedOrderMargin, strategyBudget);
+    const quantityStep =
+      symbolRules.base_tick || 10 ** -symbolRules.base_dp;
+    const executionMarginBudget =
+      bot.strategy === "dca"
+        ? getDcaExecutionMarginBudget({
+            buyMarginBudget,
+            strategyBudget,
+            minimumOrderNotional,
+            price,
+            marginPerNotional,
+            quantityStep,
+          })
+        : buyMarginBudget;
     const maxAffordableNotional = strategyBudget / marginPerNotional;
     const buyNotional = Math.min(
       maxAffordableNotional,
@@ -1303,11 +1296,11 @@ function BotLiveEngine({
 
     const queueOrder = (
       order: PendingOrder,
-      maxOrderMargin = buyMarginBudget,
+      maxOrderMargin = executionMarginBudget,
     ) => {
       order.leverage = leverage;
       if (order.side === "BUY") {
-        const quantity = getOrderQuantity(
+        const quantity = getOrderQuantityForNotional(
           Number(order.qty) * order.triggerPrice,
           order.triggerPrice,
           symbolRules,
@@ -1477,7 +1470,7 @@ function BotLiveEngine({
           botId: bot.id,
           symbol: bot.symbol,
           side: "BUY",
-          qty: (buyNotional / price).toFixed(symbolRules.base_dp),
+          qty: String(buyNotional / price),
           triggerPrice: price,
           leverage,
         },
@@ -1486,7 +1479,7 @@ function BotLiveEngine({
           Math.max(
             bot.strategy === "sniper"
               ? Math.min(remainingBudget * 0.25, strategyBudget)
-              : buyMarginBudget,
+              : executionMarginBudget,
             buyNotional * marginPerNotional,
           ),
         ),
@@ -1876,6 +1869,19 @@ function BotSimulationEngine({
           ? Math.min(remainingBudget * 0.1, strategyBudget)
           : Math.min(remainingBudget * 0.15, strategyBudget);
     const buyMarginBudget = Math.min(requestedOrderMargin, strategyBudget);
+    const quantityStep =
+      symbolRules.base_tick || 10 ** -symbolRules.base_dp;
+    const executionMarginBudget =
+      bot.strategy === "dca"
+        ? getDcaExecutionMarginBudget({
+            buyMarginBudget,
+            strategyBudget,
+            minimumOrderNotional,
+            price,
+            marginPerNotional,
+            quantityStep,
+          })
+        : buyMarginBudget;
     const buyNotional = Math.min(
       strategyBudget / marginPerNotional,
       Math.max(minimumOrderNotional, buyMarginBudget / marginPerNotional),
@@ -1968,10 +1974,14 @@ function BotSimulationEngine({
       buyMarginBudget > 0 &&
       lastEntryCandleRef.current !== entryCandleTime
     ) {
-      const quantity = getOrderQuantity(buyNotional, price, symbolRules);
+      const quantity = getOrderQuantityForNotional(
+        buyNotional,
+        price,
+        symbolRules,
+      );
       if (
         quantity === null ||
-        quantity * price * marginPerNotional > buyMarginBudget
+        quantity * price * marginPerNotional > executionMarginBudget
       ) {
         onPnlUpdate(bot.id, {
           pnl:

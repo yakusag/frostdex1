@@ -21,6 +21,77 @@ export function getEffectiveLeverage(userLeverage: unknown, allocation: number, 
   return Math.max(normalizeSimulationLeverage(userLeverage), getLeverageFloorForAllocation(allocation, minNotional));
 }
 
+export function getDcaExecutionMarginBudget(p: {
+  buyMarginBudget: number;
+  strategyBudget: number;
+  minimumOrderNotional: number;
+  price: number;
+  marginPerNotional: number;
+  quantityStep: number;
+}) {
+  const roundingBuffer =
+    p.minimumOrderNotional * BOT_TAKER_FEE_RATE +
+    p.quantityStep * p.price * p.marginPerNotional;
+  return Math.min(p.strategyBudget, p.buyMarginBudget + roundingBuffer);
+}
+
+export function getOrderQuantityForNotional(
+  targetNotional: number,
+  price: number,
+  rules: {
+    base_dp: number;
+    base_tick: number;
+    base_min: number;
+    min_notional: number;
+  },
+) {
+  if (
+    !Number.isFinite(targetNotional) ||
+    targetNotional <= 0 ||
+    !Number.isFinite(price) ||
+    price <= 0 ||
+    !Number.isInteger(rules.base_dp) ||
+    rules.base_dp < 0 ||
+    !Number.isFinite(rules.base_tick) ||
+    rules.base_tick < 0 ||
+    !Number.isFinite(rules.base_min) ||
+    rules.base_min < 0 ||
+    !Number.isFinite(rules.min_notional) ||
+    rules.min_notional < 0
+  ) {
+    return null;
+  }
+
+  const step = rules.base_tick || 10 ** -rules.base_dp;
+  if (!Number.isFinite(step) || step <= 0) return null;
+  const minimumQuantity = Math.max(
+    rules.base_min,
+    rules.min_notional / price,
+  );
+  const desiredQuantity = targetNotional / price;
+  const quantity =
+    desiredQuantity >= minimumQuantity
+      ? Math.floor(desiredQuantity / step + 1e-10) * step
+      : Math.ceil(minimumQuantity / step - 1e-10) * step;
+  const normalized = Number(quantity.toFixed(rules.base_dp));
+
+  if (
+    !Number.isFinite(normalized) ||
+    normalized <= 0 ||
+    normalized + step * 1e-9 < minimumQuantity
+  ) {
+    const roundedMinimum = Number(
+      (Math.ceil(minimumQuantity / step - 1e-10) * step).toFixed(
+        rules.base_dp,
+      ),
+    );
+    return Number.isFinite(roundedMinimum) && roundedMinimum > 0
+      ? roundedMinimum
+      : null;
+  }
+  return normalized;
+}
+
 export type SizeSkip = "no_stop" | "unaffordable" | "risk_too_high";
 export interface SizedEntry {
   notional: number; // 0 when skipped

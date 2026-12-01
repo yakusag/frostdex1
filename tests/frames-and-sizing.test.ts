@@ -4,7 +4,7 @@ import {
   MAX_COST_SHARE_OF_RISK, aggregateCandles, breakEvenWinRate, costAwareStopDistance,
   evaluateFrames, resolveFrame, roundTripCostFraction,
 } from "../app/utils/frames.ts";
-import { MAX_AUTO_LEVERAGE, computeRiskSizedNotional, getEffectiveLeverage, getLeverageFloorForAllocation } from "../app/utils/sizing.ts";
+import { MAX_AUTO_LEVERAGE, computeRiskSizedNotional, getDcaExecutionMarginBudget, getEffectiveLeverage, getLeverageFloorForAllocation, getOrderQuantityForNotional } from "../app/utils/sizing.ts";
 import { getLastClosedTrendCandleIndex, inferIntervalMs } from "../app/utils/trend-strategy.ts";
 import { BOT_TAKER_FEE_RATE } from "../app/utils/bot-strategy.ts";
 
@@ -116,7 +116,37 @@ test("effective leverage never lowers the user's choice", () => {
   assert.equal(getEffectiveLeverage(1, 10_000), 1);
   assert.equal(getEffectiveLeverage(1, 10), 2);
 });
-
+test("order quantity rounds down to the affordable tick instead of rejecting a valid signal", () => {
+  const rules = { base_dp: 2, base_tick: 0.01, base_min: 0.01, min_notional: 10 };
+  const quantity = getOrderQuantityForNotional(14.9925, 100, rules)!;
+  assert.equal(quantity, 0.14);
+  assert.ok(quantity * 100 * (1 + BOT_TAKER_FEE_RATE) <= 15);
+});
+test("order quantity still rounds up when the exchange minimum requires it", () => {
+  const rules = { base_dp: 2, base_tick: 0.01, base_min: 0.01, min_notional: 10 };
+  const quantity = getOrderQuantityForNotional(9, 100, rules)!;
+  assert.equal(quantity, 0.1);
+  assert.ok(quantity * 100 >= rules.min_notional);
+});
+test("DCA budget covers one exchange tick and fees but not an undersized configured buy", () => {
+  const params = {
+    strategyBudget: 100,
+    minimumOrderNotional: 10,
+    price: 100,
+    marginPerNotional: 1 + BOT_TAKER_FEE_RATE,
+    quantityStep: 0.01,
+  };
+  const defaultBuyBudget = getDcaExecutionMarginBudget({
+    ...params,
+    buyMarginBudget: 10,
+  });
+  assert.ok(defaultBuyBudget >= 10 * (1 + BOT_TAKER_FEE_RATE));
+  assert.equal(
+    getDcaExecutionMarginBudget({ ...params, buyMarginBudget: 0.01 }) <
+      10 * (1 + BOT_TAKER_FEE_RATE),
+    true,
+  );
+});
 test("10 USDT trades: raised to the exchange minimum within the risk ceiling", () => {
   const L = getEffectiveLeverage(1, 10);
   const s = computeRiskSizedNotional({ ...base, budget: 10, available: 10, leverage: L });
