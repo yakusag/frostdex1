@@ -53,7 +53,7 @@ export function normalizeParams(
       : DEFAULT_PARAMS[key];
   };
   return {
-    leverage: Math.round(n("leverage", 1, 10)),
+    leverage: Math.round(n("leverage", 1, 100)),
     maxPositions: Math.round(n("maxPositions", 1, 8)),
     tpR: n("tpR", 0.5, 5),
     slPct: n("slPct", 0.1, 5),

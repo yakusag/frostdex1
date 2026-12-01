@@ -18,7 +18,7 @@ export const BOT_MAINTENANCE_MARGIN_RATE = 0.005;
 export function normalizeSimulationLeverage(value: unknown) {
   const parsed = Number(value);
   if (!Number.isFinite(parsed)) return 1;
-  return Math.min(10, Math.max(1, parsed));
+  return Math.round(Math.min(100, Math.max(1, parsed)));
 }
 
 export function getRemainingBotBudget(

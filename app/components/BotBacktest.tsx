@@ -1,10 +1,13 @@
 import { useState, useCallback, useEffect } from "react";
 import { useBinanceFeed } from "@/hooks/useBinanceFeed";
 import {
-  getDcaIntervalMs,
-} from "@/utils/bot-strategy";
-import BotChart, { Candle, Signal } from "./BotChart";
-import { runBacktest, type BacktestResult, type Strategy, type Timeframe } from "@/utils/backtest";
+  runBacktest,
+  type BacktestResult,
+  type Strategy,
+  type Timeframe,
+} from "@/utils/backtest";
+import { getDcaIntervalMs } from "@/utils/bot-strategy";
+import BotChart from "./BotChart";
 
 const SYMBOLS = [
   { value: "BTC", label: "BTC/USDT" },
@@ -280,34 +283,44 @@ export default function BotBacktest({
         <div>
           <div style={labelSt}>Strategy</div>
           <div style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
-            {(["grid", "dca", "signal", "trend", "sniper"] as Strategy[]).map(
-              (s) => (
-                <button
-                  key={s}
-                  onClick={() => {
-                    setStrategy(s);
-                    if (s === "sniper") setTf("15m");
-                  }}
-                  style={{
-                    ...btnSm,
-                    background:
-                      strategy === s
-                        ? "rgba(56,224,248,0.12)"
-                        : "rgb(20,24,30)",
-                    border: `1px solid ${strategy === s ? "rgba(56,224,248,0.35)" : "rgba(30,36,50,1)"}`,
-                    color:
-                      strategy === s ? "#38e0f8" : "rgba(180,190,210,0.55)",
-                    textTransform: "capitalize",
-                  }}
-                >
-                  {s === "trend"
-                    ? "Risk-Managed Trend"
-                    : s === "sniper"
-                      ? "FrostDex Sniper"
-                      : s}
-                </button>
-              ),
-            )}
+            {(
+              [
+                "grid",
+                "dca",
+                "signal",
+                "trend",
+                "sniper",
+                "rotation",
+                "capitalRotation",
+              ] as Strategy[]
+            ).map((s) => (
+              <button
+                key={s}
+                onClick={() => {
+                  setStrategy(s);
+                  if (s === "sniper") setTf("15m");
+                }}
+                style={{
+                  ...btnSm,
+                  background:
+                    strategy === s ? "rgba(56,224,248,0.12)" : "rgb(20,24,30)",
+                  border: `1px solid ${strategy === s ? "rgba(56,224,248,0.35)" : "rgba(30,36,50,1)"}`,
+                  color: strategy === s ? "#38e0f8" : "rgba(180,190,210,0.55)",
+                }}
+              >
+                {
+                  {
+                    grid: "Grid",
+                    dca: "DCA",
+                    signal: "Signal",
+                    trend: "Risk-Managed Trend",
+                    sniper: "FrostDex Sniper",
+                    rotation: "Bot Rotation",
+                    capitalRotation: "Capital Rotation AI",
+                  }[s]
+                }
+              </button>
+            ))}
           </div>
         </div>
         <div>
@@ -328,24 +341,39 @@ export default function BotBacktest({
           <label htmlFor="backtest-leverage" style={labelSt}>
             Sim leverage
           </label>
-          <select
-            id="backtest-leverage"
-            value={leverage}
-            onChange={(e) => setLeverage(Number(e.target.value))}
-            style={selectSt}
-          >
-            {[1, 2, 5, 10, 20, 50, 100].map((value) => (
-              <option key={value} value={value}>
-                {value}x
-              </option>
-            ))}
-          </select>
+          <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+            <input
+              aria-label="Simulation leverage"
+              type="range"
+              min={1}
+              max={100}
+              step={1}
+              value={leverage}
+              onChange={(e) => setLeverage(Number(e.target.value))}
+              style={{ width: 110, accentColor: "#38e0f8" }}
+            />
+            <input
+              id="backtest-leverage"
+              type="number"
+              min={1}
+              max={100}
+              step={1}
+              value={leverage}
+              onChange={(e) =>
+                setLeverage(
+                  Math.min(100, Math.max(1, Number(e.target.value) || 1)),
+                )
+              }
+              style={{ ...selectSt, width: 70 }}
+            />
+            <span style={{ ...labelSt, margin: 0 }}>x</span>
+          </div>
           <div style={{ ...labelSt, maxWidth: 220, marginTop: 4 }}>
             Binance candles · up to{" "}
             {Math.round(
               (MAX_BACKTEST_CANDLES * TIMEFRAME_MS[tf]) / (24 * 60 * 60 * 1000),
             )}{" "}
-            days · 0.05% fees · live fills differ
+            days · modeled fees/costs · live fills differ
           </div>
         </div>
         <div
@@ -600,8 +628,33 @@ export default function BotBacktest({
               color: "rgba(180,190,210,0.55)",
             }}
           >
-            Same as live Sniper: 8% pump / 5% drawdown with 3× volume. Backtest
-            runs the selected symbol; live mode scans all markets.
+            Same as live Sniper: 2.5% pump / 2% drawdown with 1.5× relative
+            volume plus trend filters. Only 15m candles are supported.
+          </span>
+        )}
+        {strategy === "rotation" && (
+          <span
+            style={{
+              alignSelf: "flex-end",
+              fontSize: 11,
+              color: "rgba(180,190,210,0.55)",
+            }}
+          >
+            Bot-page Rotation entry logic · ATR stop/target · 0.5% risk · max
+            15% exposure.
+          </span>
+        )}
+        {strategy === "capitalRotation" && (
+          <span
+            style={{
+              alignSelf: "flex-end",
+              fontSize: 11,
+              color: "rgba(180,190,210,0.55)",
+            }}
+          >
+            Walk-forward Capital Rotation model with a 10-candle horizon; at
+            least 270 candles to train. Single-symbol approximation, not the
+            live 1m multi-market ranking.
           </span>
         )}
       </div>
@@ -756,9 +809,11 @@ export default function BotBacktest({
             }}
           >
             {result.signals.length === 0
-              ? "No entries were triggered in this sample. Leverage cannot create signals; try another timeframe or market, then compare the settings before changing anything live."
+              ? strategy === "capitalRotation"
+                ? "No entries were triggered. Capital Rotation requires at least 270 completed candles and may abstain when its validation or conformal filters find no eligible setup."
+                : "No entries were triggered in this sample. Leverage cannot create signals; try another timeframe or market, then compare the settings before changing anything live."
               : result.totalReturn <= 0
-                ? "This historical sample lost money after estimated fees. Higher leverage increases losses as well as gains; it does not improve the strategy's signal quality."
+                ? "This historical sample lost money after estimated costs. Higher leverage increases losses as well as gains; it does not improve the strategy's signal quality."
                 : "This is a historical simulation, not a profit forecast. Binance candles and modeled costs may differ from Orderly live fills."}
           </div>
           <div
@@ -805,25 +860,25 @@ export default function BotBacktest({
                       : "#f6465d",
               },
               {
-                label: "Buy Signals",
+                label: "Buy Markers",
                 value: result.signals
                   .filter((s) => s.side === "BUY")
                   .length.toString(),
-                sub: "total entries",
+                sub: "chart markers",
                 color: "#38e0f8",
               },
               {
-                label: "Sell Signals",
+                label: "Sell Markers",
                 value: result.signals
                   .filter((s) => s.side === "SELL")
                   .length.toString(),
-                sub: "total exits",
+                sub: "chart markers",
                 color: "#38e0f8",
               },
               {
                 label: "Trading costs",
-                value: `$${result.feesPaid.toFixed(2)}`,
-                sub: "fees + modeled liquidation cost",
+                value: `$${(result.feesPaid + result.slippagePaid).toFixed(2)}`,
+                sub: `fees/liquidations $${result.feesPaid.toFixed(2)} · slippage $${result.slippagePaid.toFixed(2)}`,
                 color: "#f0b90b",
               },
               {

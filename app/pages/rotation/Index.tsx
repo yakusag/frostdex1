@@ -9,7 +9,7 @@ const MIN_CAPITAL = 10; // USDC
 
 interface Position { id: string; symbol: string; side: "LONG" | "SHORT"; entry: number; qty: number; margin: number; openedAt: number; slDist: number; tpDist: number; score: number; markPrice?: number; unrealizedPnl?: number; recommendation?: "HOLD" | "CLOSE" | "PAUSE" | "STOP"; recommendationReason?: string }
 interface Trade { id: string; symbol: string; side: string; pnl: number; reason: string; closedAt: number; entry: number; exit: number }
-interface Candidate { symbol: string; side: string; pTP: number; score: number; tauMin: number; expectedNet: number; regime?: string; mtfAgreement?: number; volatilityRatio?: number; regimeConfidence?: number; cusumSignal?: number; forecastSigma?: number; strategy?: string; conformalEligible?: boolean; changePointProbability?: number; expectedRegimeMinutes?: number }
+interface Candidate { symbol: string; side: string; pTP: number; score: number; tauMin: number; expectedNet: number; regime?: string; mtfAgreement?: number; volatilityRatio?: number; regimeConfidence?: number; cusumSignal?: number; forecastSigma?: number; strategy?: string; conformalEligible?: boolean; conformalCalibrated?: boolean; conformalCalibrationSamples?: number; conformalAlpha?: number; changePointProbability?: number; expectedRegimeMinutes?: number }
 interface RotationState {
   mode: "paper" | "live"; startEquity: number; balance: number; equity: number;
   haltedReason: string | null; positions: Position[]; trades: Trade[]; ranked: Candidate[];
@@ -501,8 +501,8 @@ export default function RotationPage() {
               </label>
               <label className="rounded-xl border border-white/10 bg-black/20 p-3 sm:col-span-2">
                 <div className="flex items-center justify-between"><span className="text-[11px] font-medium text-slate-400">Leverage</span><strong className="text-lg text-white">{leverage}×</strong></div>
-                <input className="mt-4 w-full accent-sky-400" type="range" min="1" max="10" step="1" value={leverage} onChange={(e) => setLeverage(Number(e.target.value))}/>
-                <div className="mt-1 flex justify-between text-[10px] text-slate-600"><span>1× · Lower exposure</span><span>10× · Higher exposure</span></div>
+                <input className="mt-4 w-full accent-sky-400" type="range" min="1" max="100" step="1" value={leverage} onChange={(e) => setLeverage(Number(e.target.value))}/>
+                <div className="mt-1 flex justify-between text-[10px] text-slate-600"><span>1× · Lower exposure</span><span>100× · Higher liquidation risk</span></div>
               </label>
             </div>
           </div>
@@ -573,12 +573,45 @@ export default function RotationPage() {
             <h2 className="mb-2 font-semibold">Open positions</h2>
             {paused && <p className="mb-2 text-xs text-amber-300">Paused: no new entries. Existing positions remain monitored for TP/SL and time exits.</p>}
             {rot.positions.length === 0 ? <p className="text-sm text-white/50">No open positions.</p> : (
-              <div className="overflow-x-auto"><table className="w-full min-w-[850px] text-xs md:text-sm"><thead><tr className="text-left text-white/50"><th className="py-2">Market</th><th>Side</th><th>Entry → Mark</th><th>Unrealized PnL</th><th>Margin / Qty</th><th>Opened</th><th>TP / SL</th><th>AI guidance</th><th>Action</th></tr></thead><tbody>
+              <div className="space-y-3">
                 {rot.positions.map((p) => {
                   const pnl = Number(p.unrealizedPnl ?? 0);
-                  return <tr key={p.id} className="border-t border-white/5 align-top"><td className="py-2 font-semibold">{p.symbol.replace("PERP_", "").replace("_USDC", "")}</td><td className={p.side === "LONG" ? "text-emerald-400" : "text-rose-400"}>{p.side}</td><td>{p.entry.toPrecision(6)}<br/><span className="text-white/50">{p.markPrice ? p.markPrice.toPrecision(6) : "Waiting for price"}</span></td><td className={pnl >= 0 ? "text-emerald-400" : "text-rose-400"}>{usd(pnl)}</td><td>${p.margin.toFixed(2)}<br/><span className="text-white/50">{p.qty}</span></td><td>{new Date(p.openedAt).toLocaleString()}</td><td>TP {(p.tpDist * 100).toFixed(2)}%<br/>SL {(p.slDist * 100).toFixed(2)}%</td><td><span className={p.recommendation === "CLOSE" || p.recommendation === "STOP" ? "text-rose-300" : p.recommendation === "PAUSE" ? "text-amber-300" : "text-emerald-300"}>{p.recommendation ?? "HOLD"}</span><br/><span className="text-white/50">{p.recommendationReason ?? "Awaiting next worker tick"}</span></td><td><button className={`${btn} bg-rose-500/80 px-2 py-1`} disabled={busy} onClick={() => control("close", p.id)}>Close</button></td></tr>;
+                  const recommendationTone =
+                    p.recommendation === "CLOSE" || p.recommendation === "STOP"
+                      ? "text-rose-300"
+                      : p.recommendation === "PAUSE"
+                        ? "text-amber-300"
+                        : "text-emerald-300";
+                  return (
+                    <article key={p.id} className="rounded-xl border border-white/10 bg-black/20 p-4">
+                      <div className="flex flex-wrap items-start justify-between gap-3">
+                        <div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <h3 className="font-semibold">{p.symbol.replace("PERP_", "").replace("_USDC", "")}</h3>
+                            <span className={`rounded px-2 py-0.5 text-[10px] font-semibold ${p.side === "LONG" ? "bg-emerald-400/10 text-emerald-300" : "bg-rose-400/10 text-rose-300"}`}>{p.side}</span>
+                            <span className="rounded bg-sky-400/10 px-2 py-0.5 text-[10px] text-sky-200">{Number(bot?.params.leverage ?? leverage)}× leverage</span>
+                            <span className={`text-xs font-semibold ${running ? "text-emerald-300" : "text-amber-300"}`}>{running ? "RUNNING" : paused ? "PAUSED" : "MANAGED"}</span>
+                          </div>
+                          <p className="mt-1 text-[11px] text-white/45">Opened {new Date(p.openedAt).toLocaleString()}</p>
+                        </div>
+                        <div className="flex items-center gap-3">
+                          <div className={`text-right text-lg font-semibold ${pnl >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
+                            {usd(pnl)}
+                            <div className="text-[10px] font-normal text-white/45">Unrealized PnL</div>
+                          </div>
+                          <button className={`${btn} bg-rose-500/80 px-3 py-1.5`} disabled={busy} onClick={() => control("close", p.id)}>Close</button>
+                        </div>
+                      </div>
+                      <div className="mt-4 grid grid-cols-2 gap-3 border-t border-white/5 pt-3 text-xs sm:grid-cols-4">
+                        <div><div className="text-white/45">Entry / Mark</div><div className="mt-1">{p.entry.toPrecision(6)} / {p.markPrice ? p.markPrice.toPrecision(6) : "Waiting"}</div></div>
+                        <div><div className="text-white/45">Margin / Quantity</div><div className="mt-1">${p.margin.toFixed(2)} / {p.qty}</div></div>
+                        <div><div className="text-white/45">Take profit / Stop loss</div><div className="mt-1 text-white/80">{(p.tpDist * 100).toFixed(2)}% / {(p.slDist * 100).toFixed(2)}%</div></div>
+                        <div><div className="text-white/45">AI guidance</div><div className={`mt-1 ${recommendationTone}`}>{p.recommendation ?? "HOLD"} · {p.recommendationReason ?? "Awaiting next worker tick"}</div></div>
+                      </div>
+                    </article>
+                  );
                 })}
-              </tbody></table></div>
+              </div>
             )}
           </section>
 

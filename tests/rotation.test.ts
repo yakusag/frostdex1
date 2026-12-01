@@ -158,9 +158,10 @@ test("daily loss limit halts and flattens", async () => {
 
 test("params are clamped", () => {
   const p = normalizeParams({ leverage: 999, maxPositions: 0, tpR: "abc" });
-  assert.equal(p.leverage, 10);
+  assert.equal(p.leverage, 100);
   assert.equal(p.maxPositions, 1);
   assert.equal(p.tpR, DEFAULT_PARAMS.tpR);
+  assert.equal(normalizeParams({ leverage: 0 }).leverage, 1);
 });
 
 test("market analysis identifies trend and produces multi-timeframe diagnostics", () => {

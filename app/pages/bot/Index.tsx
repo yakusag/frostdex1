@@ -308,6 +308,10 @@ function generateId() {
   return Math.random().toString(36).slice(2, 10).toUpperCase();
 }
 
+function hasOpenBotPosition(bot: BotConfig) {
+  return Boolean(bot.position?.quantity || bot.paperPosition?.qty);
+}
+
 function getConfiguredGridBound(value: string | number | undefined) {
   if (value === undefined || value === "" || value === "auto") return undefined;
   const parsed = Number(value);
@@ -881,7 +885,7 @@ function BotSniperEngine({
   );
 
   useEffect(() => {
-    if (bot.status !== "running") return;
+    if (bot.status !== "running" && !hasPosition) return;
     if (!autoScan) {
       if (feed.loading) return;
       if (feed.error || feed.candles.length < 22) {
@@ -1233,7 +1237,7 @@ function BotLiveEngine({
   }, [bot.id, bot.strategy, feed.latestPrice, managedPosition, onPnlUpdate]);
 
   useEffect(() => {
-    if (bot.status !== "running") return;
+    if (bot.status !== "running" && !positionRef.current) return;
     if (!accountState?.accountId) return;
     if (!feed.latestPrice || feed.candles.length < 22) return;
 
@@ -1376,7 +1380,10 @@ function BotLiveEngine({
         !!positionRef.current,
         positionRef.current?.entryPrice ?? 0,
       );
-      shouldBuy = decision.buy && buyNotional >= minimumOrderNotional;
+      shouldBuy =
+        bot.status === "running" &&
+        decision.buy &&
+        buyNotional >= minimumOrderNotional;
       shouldSell = decision.sell;
     } else if (bot.strategy === "trend" || bot.strategy === "rotation") {
       const atr = computeATR(candles, 14);
@@ -1390,7 +1397,10 @@ function BotLiveEngine({
       const riskExit =
         !!position &&
         (price <= position.stopPrice || price >= position.targetPrice);
-      shouldBuy = decision.buy && buyNotional >= minimumOrderNotional;
+      shouldBuy =
+        bot.status === "running" &&
+        decision.buy &&
+        buyNotional >= minimumOrderNotional;
       shouldSell = riskExit || decision.sell;
 
       const stopDistance = costAwareStopDistance(price, atrValue, stopAtr);
@@ -1446,6 +1456,8 @@ function BotLiveEngine({
       shouldBuy = !positionRef.current && alert?.kind === "PUMP";
       shouldSell = !!positionRef.current && alert?.kind === "DUMP";
     }
+
+    if (bot.status !== "running") shouldBuy = false;
 
     if (positionRef.current) {
       const protectiveStopDistance = computeATR(candles, 14)[lastClosed] * 2;
@@ -1609,7 +1621,7 @@ function BotPaperEngine({
   const simulationLeverage = getBotLeverage(bot);
 
   useEffect(() => {
-    if (bot.status !== "running" || feed.loading) return;
+    if ((bot.status !== "running" && !bot.paperPosition) || feed.loading) return;
     if (
       feed.error ||
       !feed.latestPrice ||
@@ -1808,7 +1820,7 @@ function BotSimulationEngine({
   const lastDcaBuyRef = useRef(bot.dcaLastBuyAt ?? 0);
 
   useEffect(() => {
-    if (bot.status !== "running" || feed.loading) return;
+    if ((bot.status !== "running" && !positionRef.current) || feed.loading) return;
     if (
       feed.error ||
       !feed.latestPrice ||
@@ -1918,6 +1930,8 @@ function BotSimulationEngine({
     } else {
       return;
     }
+
+    if (bot.status !== "running") shouldBuy = false;
 
     if (position) {
       const protectiveStopDistance = computeATR(candles, 14)[lastClosed] * 2;
@@ -2100,30 +2114,6 @@ export default function BotPage() {
   const isConnected = !!accountState?.accountId;
   const availableBalance = Number.isFinite(freeCollateral) ? freeCollateral : 0;
   const selectedLeverage = normalizeSimulationLeverage(simulationLeverage);
-  const availableLeverageOptions = (() => {
-    const options = [1, 2, 3, 5, 10];
-    if (
-      !liveMode ||
-      !Number.isFinite(maxSymbolLeverage) ||
-      maxSymbolLeverage < 1
-    ) {
-      return options;
-    }
-
-    const marketOptions = options.filter(
-      (value) => value <= maxSymbolLeverage,
-    );
-    if (!marketOptions.includes(maxSymbolLeverage)) {
-      marketOptions.push(maxSymbolLeverage);
-    }
-    if (
-      selectedLeverage > maxSymbolLeverage &&
-      !marketOptions.includes(selectedLeverage)
-    ) {
-      marketOptions.push(selectedLeverage);
-    }
-    return marketOptions.sort((a, b) => a - b);
-  })();
   const baseBotParams: Record<string, string | number> =
     strategy === "rotation"
       ? {
@@ -2621,6 +2611,13 @@ export default function BotPage() {
   };
 
   const deleteBot = (id: string) => {
+    const bot = bots.find((item) => item.id === id);
+    if (bot?.liveMode && hasOpenBotPosition(bot)) {
+      setBalanceMessage(
+        "This live bot still has an open position. Stop new entries and let it close the position before deleting the bot.",
+      );
+      return;
+    }
     saveBots(bots.filter((b) => b.id !== id));
   };
 
@@ -2692,7 +2689,12 @@ export default function BotPage() {
         ))}
       {/* Sniper signals are displayed in both simulation and live mode. */}
       {bots
-        .filter((bot) => bot.status === "running" && bot.strategy === "sniper")
+        .filter(
+          (bot) =>
+            bot.strategy === "sniper" &&
+            (bot.status === "running" ||
+              (bot.status === "stopped" && hasOpenBotPosition(bot))),
+        )
         .map((bot) => (
           <BotSniperEngine
             key={bot.id}
@@ -2700,9 +2702,15 @@ export default function BotPage() {
             onUpdate={handleSniperUpdate}
           />
         ))}
-      {/* Live engines — one per running live bot */}
+      {/* Live engines keep managing existing positions after entries are stopped. */}
       {bots
-        .filter((b) => b.status === "running" && b.liveMode && isConnected)
+        .filter(
+          (b) =>
+            b.liveMode &&
+            isConnected &&
+            (b.status === "running" ||
+              (b.status === "stopped" && hasOpenBotPosition(b))),
+        )
         .map((bot) => (
           <BotLiveEngine
             key={bot.id}
@@ -2717,7 +2725,10 @@ export default function BotPage() {
       {bots
         .filter(
           (b) =>
-            b.status === "running" && !b.liveMode && (b.strategy === "trend" || b.strategy === "rotation"),
+            !b.liveMode &&
+            (b.status === "running" ||
+              (b.status === "stopped" && hasOpenBotPosition(b))) &&
+            (b.strategy === "trend" || b.strategy === "rotation"),
         )
         .map((bot) => (
           <BotPaperEngine
@@ -2729,7 +2740,11 @@ export default function BotPage() {
       {bots
         .filter(
           (b) =>
-            b.status === "running" && !b.liveMode && b.strategy !== "trend" && b.strategy !== "rotation",
+            !b.liveMode &&
+            (b.status === "running" ||
+              (b.status === "stopped" && hasOpenBotPosition(b))) &&
+            b.strategy !== "trend" &&
+            b.strategy !== "rotation",
         )
         .map((bot) => (
           <BotSimulationEngine
@@ -3218,6 +3233,13 @@ export default function BotPage() {
                                 )}
                               </div>
                             )}
+                          {isLive && hasOpenBotPosition(bot) && (
+                            <div role="status" style={{ marginTop: 4, color: "#f0b90b", fontSize: 11 }}>
+                              {isRunning
+                                ? "The bot is managing its open live position. Stop will halt new entries but keep position management active."
+                                : "New entries are stopped; the bot is still managing its open live position. Deletion stays disabled until it closes."}
+                            </div>
+                          )}
                           {isRunning && bot.pnl <= -bot.investment && (
                             <div
                               role="status"
@@ -3394,16 +3416,30 @@ export default function BotPage() {
                               fontFamily: "Manrope, sans-serif",
                             }}
                           >
-                            {isRunning ? "Stop" : "Start"}
+                            {isRunning
+                              ? isLive && hasOpenBotPosition(bot)
+                                ? "Stop Entries"
+                                : "Stop"
+                              : "Start"}
                           </button>
                           <button
                             onClick={() => deleteBot(bot.id)}
+                            disabled={isLive && hasOpenBotPosition(bot)}
+                            title={
+                              isLive && hasOpenBotPosition(bot)
+                                ? "Cannot delete a bot with an open live position."
+                                : undefined
+                            }
                             style={{
                               background: "none",
                               border: "1px solid rgba(30,36,50,1)",
                               borderRadius: 6,
-                              color: "rgba(180,190,210,0.4)",
-                              cursor: "pointer",
+                              color: isLive && hasOpenBotPosition(bot)
+                                ? "rgba(180,190,210,0.2)"
+                                : "rgba(180,190,210,0.4)",
+                              cursor: isLive && hasOpenBotPosition(bot)
+                                ? "not-allowed"
+                                : "pointer",
                               fontSize: 12,
                               padding: "6px 10px",
                             }}
@@ -4168,33 +4204,31 @@ export default function BotPage() {
                 ? ` · ${symbolDisplay(symbol)} max ${maxSymbolLeverage}x`
                 : ""}
             </label>
-            <select
-              id="bot-leverage"
-              value={simulationLeverage}
-              onChange={(event) => setSimulationLeverage(event.target.value)}
-              style={{
-                ...inputStyle,
-              }}
-            >
-              {availableLeverageOptions.map((value) => (
-                <option
-                  key={value}
-                  value={value}
-                  disabled={
-                    liveMode &&
-                    Number.isFinite(maxSymbolLeverage) &&
-                    value > maxSymbolLeverage
-                  }
-                >
-                  {value}x
-                  {liveMode &&
-                  Number.isFinite(maxSymbolLeverage) &&
-                  value > maxSymbolLeverage
-                    ? " — above market max"
-                    : ""}
-                </option>
-              ))}
-            </select>
+            <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+              <input
+                aria-label="Trade leverage"
+                type="range"
+                min="1"
+                max="100"
+                step="1"
+                value={selectedLeverage}
+                onChange={(event) => setSimulationLeverage(event.target.value)}
+                style={{ ...inputStyle, padding: 0, accentColor: "#38e0f8" }}
+              />
+              <input
+                id="bot-leverage"
+                type="number"
+                min="1"
+                max="100"
+                step="1"
+                value={simulationLeverage}
+                onChange={(event) => setSimulationLeverage(event.target.value)}
+                style={{ ...inputStyle, width: 96, flexShrink: 0 }}
+              />
+              <span style={{ color: "#38e0f8", fontSize: 13, fontWeight: 700 }}>
+                ×
+              </span>
+            </div>
             <div
               style={{
                 marginTop: 6,
@@ -4205,8 +4239,15 @@ export default function BotPage() {
             >
               {liveMode
                 ? `Live orders set ${simulationLeverage}x leverage for ${symbolDisplay(symbol)} before entry (market max: ${Number.isFinite(maxSymbolLeverage) ? `${maxSymbolLeverage}x` : "loading"}). Orderly leverage is shared by this account and symbol, so changing it can affect other positions. A connected wallet and positive free collateral are required before every order.`
-                : "Simulation only. Leverage is capped at 10x for this bot desk. Higher leverage magnifies losses; backtest results are not a profit guarantee."}
+                : "Simulation supports 1x–100x leverage. Higher leverage magnifies losses and increases liquidation risk; backtest results are not a profit guarantee."}
             </div>
+            {liveMode &&
+              Number.isFinite(maxSymbolLeverage) &&
+              selectedLeverage > maxSymbolLeverage && (
+                <div role="alert" style={{ marginTop: 6, color: "#f6465d", fontSize: 11 }}>
+                  This market does not support {selectedLeverage}x. Reduce leverage to {maxSymbolLeverage}x or less before starting.
+                </div>
+              )}
           </div>
 
           {/* Live Mode Toggle */}

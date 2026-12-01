@@ -1,5 +1,14 @@
-// Pure backtest engine. It deliberately calls the SAME decision functions as the live bots
-// (app/utils/bot-strategy.ts) so backtest results describe what the bots actually do.
+// Backtests use the Bot-page decision helpers and the shared Capital Rotation model.
+import {
+  analyzeMarket,
+  conformalDecision,
+  featuresAt,
+  normalizeParams as normalizeRotationParams,
+  predictPUp,
+  scoreCandidate,
+  sigma1m,
+  trainEnsemble,
+} from "../../shared/rotation/engine";
 import type { Candle, Signal } from "../components/BotChart";
 import {
   BOT_TAKER_FEE_RATE,
@@ -9,6 +18,7 @@ import {
   getDcaIntervalMs,
   getGridDecision,
   getLongLiquidationPrice,
+  getRotationDecision,
   getSignalDecision,
   getSniperAlert,
   getTrendDecision,
@@ -16,7 +26,14 @@ import {
 } from "./bot-strategy";
 import { normalizeTrendParameter } from "./trend-strategy";
 
-export type Strategy = "grid" | "dca" | "signal" | "trend" | "sniper";
+export type Strategy =
+  | "grid"
+  | "dca"
+  | "signal"
+  | "trend"
+  | "sniper"
+  | "rotation"
+  | "capitalRotation";
 export type Timeframe = "15m" | "1h" | "4h" | "1d";
 
 export interface BacktestResult {
@@ -27,6 +44,7 @@ export interface BacktestResult {
   maxDrawdown: number;
   sharpe: number;
   feesPaid: number;
+  slippagePaid: number;
   liquidations: number;
   leverage: number;
   signals: Signal[];
@@ -51,6 +69,7 @@ export function runBacktest(
       maxDrawdown: 0,
       sharpe: 0,
       feesPaid: 0,
+      slippagePaid: 0,
       liquidations: 0,
       leverage: selectedLeverage,
       signals: [],
@@ -67,25 +86,53 @@ export function runBacktest(
   let trades = 0;
   let wins = 0;
   let feesPaid = 0;
+  let slippagePaid = 0;
   let liquidations = 0;
   let entryPrice = 0;
+  let positionSide: 1 | -1 = 1;
   let stopPrice = 0;
   let targetPrice = 0;
+  let rotationStopDistance = 0;
+  let rotationTargetDistance = 0;
+  let rotationEntryIndex = -1;
   let lastDcaBuyTime =
     (candles[20]?.t ?? 0) - (params.intervalMs || getDcaIntervalMs("1h"));
   let peak = investment;
   let maxDD = 0;
+  let currentUtcDay = Math.floor((candles[20]?.t ?? 0) / 86_400_000);
+  let dayStartEquity = investment;
+  let dailyLossHalted = false;
 
   const atr = computeATR(candles, 14);
   const trendStopAtr = normalizeTrendParameter(params.stopAtr, 2);
   const trendRewardRisk = normalizeTrendParameter(params.rewardRisk, 2.5);
+  const rotationParams = normalizeRotationParams({
+    ...params,
+    leverage: selectedLeverage,
+  });
+  const rotationSlippage =
+    strategy === "capitalRotation" ? rotationParams.slippage : 0;
+  const rotationFeeRate =
+    strategy === "capitalRotation"
+      ? rotationParams.feeRate
+      : BOT_TAKER_FEE_RATE;
+  const rotationCandles =
+    strategy === "capitalRotation"
+      ? candles.map(({ t, o, h, l, c, v }) => ({ t, o, h, l, c, v }))
+      : [];
+  let rotationModel: ReturnType<typeof trainEnsemble> = null;
+  let lastRotationTrainIndex = -100;
 
-  const openPosition = (marginBudget: number, price: number) => {
+  const openPosition = (
+    marginBudget: number,
+    price: number,
+    side: 1 | -1 = 1,
+  ) => {
     const margin = Math.min(marginBudget, cash);
     if (!Number.isFinite(margin) || margin <= 0 || price <= 0) return false;
     const quantity = (margin * selectedLeverage) / price;
     const notional = quantity * price;
-    const fee = notional * BOT_TAKER_FEE_RATE;
+    const fee = notional * rotationFeeRate;
     if (margin + fee > cash) return false;
 
     entryPrice =
@@ -93,6 +140,7 @@ export function runBacktest(
         ? (entryPrice * position + price * quantity) / (position + quantity)
         : price;
     position += quantity;
+    positionSide = side;
     reservedMargin += margin;
     cash -= margin + fee;
     positionFees += fee;
@@ -103,7 +151,13 @@ export function runBacktest(
   for (let i = 20; i < candles.length; i++) {
     const c = candles[i];
     const portfolioValue =
-      cash + reservedMargin + position * (c.c - entryPrice);
+      cash + reservedMargin + position * (c.c - entryPrice) * positionSide;
+    const utcDay = Math.floor(c.t / 86_400_000);
+    if (utcDay !== currentUtcDay) {
+      currentUtcDay = utcDay;
+      dayStartEquity = portfolioValue;
+      dailyLossHalted = false;
+    }
     equity.push(portfolioValue);
     if (portfolioValue > peak) peak = portfolioValue;
     const dd = (peak - portfolioValue) / peak;
@@ -113,6 +167,7 @@ export function runBacktest(
     let shouldSell = false;
     let exitPrice = c.c;
     let wasLiquidated = false;
+    let rotationCandidate: ReturnType<typeof scoreCandidate> | null = null;
 
     if (strategy === "signal") {
       // Same decision function as the live signal bot (EMA50 trend filter, volume/momentum confirmation).
@@ -153,9 +208,11 @@ export function runBacktest(
       );
       shouldBuy = decision.buy && cash > 0;
       shouldSell = decision.sell;
-    } else if (strategy === "trend") {
-      // Same decision function as the live trend bot (EMA regime, directional bias, breakout/pullback).
-      const decision = getTrendDecision(candles, i, position > 0);
+    } else if (strategy === "trend" || strategy === "rotation") {
+      const decision =
+        strategy === "trend"
+          ? getTrendDecision(candles, i, position > 0)
+          : getRotationDecision(candles, i, position > 0);
       if (position > 0 && c.l <= stopPrice) {
         shouldSell = true;
         exitPrice = stopPrice;
@@ -170,14 +227,109 @@ export function runBacktest(
       const alert = getSniperAlert("BACKTEST", candles, i);
       shouldBuy = position === 0 && alert?.kind === "PUMP";
       shouldSell = position > 0 && alert?.kind === "DUMP";
+    } else if (strategy === "capitalRotation") {
+      if (position > 0) {
+        const stop = entryPrice * (1 - positionSide * rotationStopDistance);
+        const target = entryPrice * (1 + positionSide * rotationTargetDistance);
+        const stopHit = positionSide === 1 ? c.l <= stop : c.h >= stop;
+        const targetHit = positionSide === 1 ? c.h >= target : c.l <= target;
+        const timeframeMinutes = {
+          "15m": 15,
+          "1h": 60,
+          "4h": 240,
+          "1d": 1440,
+        }[timeframe];
+        const timeStopBars = Math.max(
+          1,
+          Math.ceil(rotationParams.timeStopMin / timeframeMinutes),
+        );
+        if (stopHit) {
+          shouldSell = true;
+          exitPrice = stop;
+        } else if (targetHit) {
+          shouldSell = true;
+          exitPrice = target;
+        } else if (i - rotationEntryIndex >= timeStopBars) {
+          shouldSell = true;
+          exitPrice = c.c;
+        }
+      } else {
+        // Use only completed candles before this bar, then fill at its open.
+        const history = rotationCandles.slice(0, i);
+        if (
+          history.length >= 270 &&
+          (!rotationModel || i - lastRotationTrainIndex >= 100)
+        ) {
+          rotationModel = trainEnsemble(
+            history,
+            rotationParams.trees,
+            rotationParams.eta,
+            history[history.length - 1].t,
+          );
+          lastRotationTrainIndex = i;
+        }
+        if (rotationModel) {
+          const x = featuresAt(history, history.length - 1);
+          const analysis = analyzeMarket(history);
+          if (x && analysis) {
+            const pUp = predictPUp(rotationModel, x);
+            const conformal = conformalDecision(rotationModel, pUp);
+            const baseMargin = Math.min(
+              cash / (1 + rotationParams.feeRate),
+              (cash + reservedMargin) / rotationParams.maxPositions,
+            );
+            const candidate = scoreCandidate(
+              {
+                symbol: "BACKTEST",
+                price: c.o,
+                pUp,
+                sigma: sigma1m(history),
+                analysis,
+                distZ: x[0],
+                conformalEligible: conformal.eligible,
+                conformalSetSize: conformal.setSize,
+                conformalIncludeUp: conformal.includeUp,
+                conformalIncludeDown: conformal.includeDown,
+              },
+              baseMargin,
+              rotationParams,
+            );
+            if (
+              candidate.conformalEligible &&
+              candidate.score > rotationParams.minScore
+            ) {
+              shouldBuy = true;
+              rotationCandidate = candidate;
+            }
+          }
+        }
+      }
+    }
+
+    if (strategy === "capitalRotation") {
+      if (
+        portfolioValue <=
+        dayStartEquity * (1 - rotationParams.dailyLossPct / 100)
+      ) {
+        dailyLossHalted = true;
+        if (position > 0) {
+          shouldSell = true;
+          shouldBuy = false;
+          exitPrice = c.c;
+        }
+      }
+      if (dailyLossHalted) shouldBuy = false;
     }
 
     if (position > 0 && selectedLeverage > 1) {
-      const liquidationPrice = getLongLiquidationPrice(
-        entryPrice,
-        selectedLeverage,
-      );
-      if (c.l <= liquidationPrice) {
+      const liquidationPrice =
+        positionSide === 1
+          ? getLongLiquidationPrice(entryPrice, selectedLeverage)
+          : (entryPrice * (1 + 1 / selectedLeverage)) /
+            (1 + BOT_MAINTENANCE_MARGIN_RATE);
+      const liquidationHit =
+        positionSide === 1 ? c.l <= liquidationPrice : c.h >= liquidationPrice;
+      if (liquidationHit) {
         shouldSell = true;
         shouldBuy = false;
         exitPrice = liquidationPrice;
@@ -186,13 +338,44 @@ export function runBacktest(
     }
 
     if (shouldBuy && cash > 0) {
-      if (strategy === "trend") {
+      if (strategy === "capitalRotation" && rotationCandidate) {
+        const side = rotationCandidate.side === "LONG" ? 1 : -1;
+        const equityNow =
+          cash + reservedMargin + position * (c.o - entryPrice) * positionSide;
+        const rewardRisk = rotationCandidate.tpDist / rotationCandidate.slDist;
+        const fullKelly = Math.max(
+          0,
+          rotationCandidate.pTP - (1 - rotationCandidate.pTP) / rewardRisk,
+        );
+        const riskFraction = Math.min(0.005, fullKelly * 0.25);
+        const margin = Math.min(
+          rotationCandidate.margin,
+          (equityNow * riskFraction) /
+            (selectedLeverage * rotationCandidate.slDist),
+        );
+        const fillPrice = c.o * (1 + side * rotationSlippage);
+        if (openPosition(margin, fillPrice, side)) {
+          slippagePaid += position * Math.abs(fillPrice - c.o);
+          rotationStopDistance = rotationCandidate.slDist;
+          rotationTargetDistance = rotationCandidate.tpDist;
+          rotationEntryIndex = i;
+          signals.push({
+            t: c.t,
+            price: fillPrice,
+            side: side === 1 ? "BUY" : "SELL",
+          });
+        }
+      } else if (strategy === "trend" || strategy === "rotation") {
         const stopDistance = atr[i] * trendStopAtr;
         const quantity =
           Number.isFinite(stopDistance) && stopDistance > 0
             ? Math.min(
-                (investment * 0.01) / stopDistance,
-                (investment * 0.25 * selectedLeverage) / c.c,
+                (investment * (strategy === "rotation" ? 0.005 : 0.01)) /
+                  stopDistance,
+                (investment *
+                  (strategy === "rotation" ? 0.15 : 0.25) *
+                  selectedLeverage) /
+                  c.c,
               )
             : 0;
         if (quantity > 0) {
@@ -219,33 +402,62 @@ export function runBacktest(
         }
       }
     } else if (shouldSell && position > 0) {
-      const grossPnl = position * (exitPrice - entryPrice);
-      const notional = position * exitPrice;
-      const exitFee = notional * BOT_TAKER_FEE_RATE;
+      const closedSide = positionSide;
+      const fillExitPrice =
+        strategy === "capitalRotation"
+          ? exitPrice * (1 - closedSide * rotationSlippage)
+          : exitPrice;
+      const directionalPnl =
+        position * (fillExitPrice - entryPrice) * closedSide;
+      const notional = position * fillExitPrice;
+      const exitFee = notional * rotationFeeRate;
       const liquidationFee = wasLiquidated
         ? notional * BOT_MAINTENANCE_MARGIN_RATE
         : 0;
-      const tradePnl = grossPnl - positionFees - exitFee - liquidationFee;
-      cash += Math.max(0, reservedMargin + grossPnl - exitFee - liquidationFee);
+      const tradePnl = directionalPnl - positionFees - exitFee - liquidationFee;
+      cash += Math.max(
+        0,
+        reservedMargin + directionalPnl - exitFee - liquidationFee,
+      );
+      if (strategy === "capitalRotation") {
+        slippagePaid += position * Math.abs(fillExitPrice - exitPrice);
+      }
       feesPaid += exitFee + liquidationFee;
       trades++;
       if (tradePnl > 0) wins++;
       if (wasLiquidated) liquidations++;
       position = 0;
+      positionSide = 1;
       reservedMargin = 0;
       positionFees = 0;
-      signals.push({ t: c.t, price: exitPrice, side: "SELL" });
+      rotationStopDistance = 0;
+      rotationTargetDistance = 0;
+      rotationEntryIndex = -1;
+      signals.push({
+        t: c.t,
+        price: fillExitPrice,
+        side: closedSide === 1 ? "SELL" : "BUY",
+      });
     }
   }
 
   const finalPrice = candles[candles.length - 1].c;
   const estimatedCloseFee =
-    position > 0 ? position * finalPrice * BOT_TAKER_FEE_RATE : 0;
+    position > 0 ? position * finalPrice * rotationFeeRate : 0;
+  const finalFillPrice =
+    strategy === "capitalRotation"
+      ? finalPrice * (1 - positionSide * rotationSlippage)
+      : finalPrice;
+  const estimatedCloseSlippage =
+    strategy === "capitalRotation" && position > 0
+      ? position * Math.abs(finalFillPrice - finalPrice)
+      : 0;
   feesPaid += estimatedCloseFee;
+  slippagePaid += estimatedCloseSlippage;
   const finalValue =
     cash +
     reservedMargin +
-    position * (finalPrice - entryPrice) -
+    position * (finalFillPrice - entryPrice) * positionSide -
     estimatedCloseFee;
   equity.push(finalValue);
   if (finalValue > peak) peak = finalValue;
@@ -280,6 +492,7 @@ export function runBacktest(
     maxDrawdown: maxDD * 100,
     sharpe,
     feesPaid,
+    slippagePaid,
     liquidations,
     leverage: selectedLeverage,
     signals,
