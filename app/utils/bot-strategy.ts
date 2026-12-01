@@ -21,39 +21,6 @@ export function normalizeSimulationLeverage(value: unknown) {
   return Math.min(10, Math.max(1, parsed));
 }
 
-// Share of the remaining allocation a bot uses as margin for one position. Keep in sync with the
-// sizing in app/pages/bot/Index.tsx (trend 25%, rotation/signal/grid 15%, sniper 10%).
-export const BOT_POSITION_MARGIN_SHARE: Record<string, number> = {
-  trend: 0.25,
-  rotation: 0.15,
-  signal: 0.15,
-  grid: 0.15,
-  sniper: 0.1,
-};
-
-/**
- * Smallest allocation at which a bot can open a position. A bot only uses a share of its allocation
- * per position, and an order below the exchange minimum notional is dropped, so a small allocation at
- * 1x leverage (the default) can never trade. DCA is sized by its per-buy `amount`, not a share.
- * Returns 0 when the strategy has no such requirement.
- */
-export function getMinimumAllocationToTrade(
-  strategy: string,
-  leverage: number,
-  minOrderNotional: number,
-  dcaAmount?: number,
-) {
-  const lev = normalizeSimulationLeverage(leverage);
-  const marginPerNotional = 1 / lev + BOT_TAKER_FEE_RATE;
-  if (!(minOrderNotional > 0)) return 0;
-  const minMargin = minOrderNotional * marginPerNotional;
-  if (strategy === "dca") {
-    return Number.isFinite(dcaAmount) && (dcaAmount as number) >= minMargin ? 0 : minMargin;
-  }
-  const share = BOT_POSITION_MARGIN_SHARE[strategy];
-  return share ? minMargin / share : 0;
-}
-
 export function getRemainingBotBudget(
   investment: number,
   realizedPnl: number,

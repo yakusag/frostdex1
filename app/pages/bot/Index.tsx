@@ -28,7 +28,6 @@ import {
   getBasePrecisionFromTick,
   getLongLiquidationPrice,
   getRemainingBotBudget,
-  getMinimumAllocationToTrade,
   getGridDecision,
   getDcaDecision,
   getRotationDecision,
@@ -37,6 +36,13 @@ import {
   getSignalDecision,
   normalizeSimulationLeverage,
 } from "@/utils/bot-strategy";
+import {
+  costAwareStopDistance,
+  parseFramePreference,
+  resolveFrame,
+  type FramePreference,
+} from "@/utils/frames";
+import { computeRiskSizedNotional, getEffectiveLeverage } from "@/utils/sizing";
 import type { SniperAlert } from "@/utils/bot-strategy";
 import {
   getLastClosedTrendCandleIndex,
@@ -114,6 +120,9 @@ interface PendingOrder {
   leverage: number;
   position?: ManagedPosition;
 }
+
+// 5-minute history is fetched and aggregated into the entry frame (5m / 15m / 1h); 80h covers 60+ closed 1h candles.
+const FRAME_HISTORY_SECONDS = 80 * 60 * 60;
 
 interface SymbolOrderRules {
   base_dp: number;
@@ -305,18 +314,12 @@ function getConfiguredGridBound(value: string | number | undefined) {
   return Number.isFinite(parsed) ? parsed : undefined;
 }
 
-// Shown on running paper bots that can never open a position: their allocation is below the exchange
-// minimum order once sized at the bot's share and leverage (the order is otherwise dropped silently).
-function getAllocationNote(bot: BotConfig, minOrderNotional = 10) {
-  const leverage = getBotLeverage(bot);
-  const needed = getMinimumAllocationToTrade(bot.strategy, leverage, minOrderNotional);
-  if (!(needed > 0) || bot.investment >= needed) return null;
-  return `Allocation too small to open a trade at ${leverage}x: each position uses only a share of it, which is below the minimum order (assumed $${minOrderNotional}). It needs about $${Math.ceil(needed)} or more leverage.`;
-}
-
+// The leverage a bot really trades with: the user's choice, raised when the allocation is too small to
+// afford the exchange minimum order at that leverage (a 10 USDT allocation needs >1x for a 10 USDT order).
 function getBotLeverage(bot: BotConfig) {
-  return normalizeSimulationLeverage(
+  return getEffectiveLeverage(
     bot.params.leverage ?? (!bot.liveMode ? bot.params.simLeverage : undefined),
+    bot.investment,
   );
 }
 
@@ -420,9 +423,14 @@ interface OrderlyHistory {
   v?: number[];
 }
 
-function useOrderlyFeed(symbol: string, enabled = true) {
+function useOrderlyFeed(
+  symbol: string,
+  enabled = true,
+  framePreference: FramePreference = "auto",
+) {
   const [candles, setCandles] = useState<Candle[]>([]);
   const [latestPrice, setLatestPrice] = useState<number | null>(null);
+  const [frameMinutes, setFrameMinutes] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -444,11 +452,11 @@ function useOrderlyFeed(symbol: string, enabled = true) {
       if (fetching) return;
       fetching = true;
       const to = Math.floor(Date.now() / 1000);
-      const from = to - 30 * 60 * 60;
+      const from = to - FRAME_HISTORY_SECONDS;
 
       try {
         const response = await fetch(
-          `https://api.orderly.org/v1/tv/history?symbol=${encodeURIComponent(symbol)}&resolution=15&from=${from}&to=${to}`,
+          `https://api.orderly.org/v1/tv/history?symbol=${encodeURIComponent(symbol)}&resolution=5&from=${from}&to=${to}`,
           { cache: "no-store" },
         );
         if (!response.ok)
@@ -477,10 +485,12 @@ function useOrderlyFeed(symbol: string, enabled = true) {
         })).filter((candle) => candle.t > 0 && candle.c > 0);
 
         if (!active) return;
-        setCandles(rows);
+        const framed = resolveFrame(rows, framePreference, 2);
+        setCandles(framed.candles);
+        setFrameMinutes(framed.frameMinutes);
         setLatestPrice(rows.at(-1)?.c ?? null);
         setError(
-          rows.length < 22
+          framed.candles.length < 22
             ? "Insufficient candle history for this symbol"
             : null,
         );
@@ -506,9 +516,9 @@ function useOrderlyFeed(symbol: string, enabled = true) {
       active = false;
       window.clearInterval(interval);
     };
-  }, [symbol, enabled]);
+  }, [symbol, enabled, framePreference]);
 
-  return { candles, latestPrice, loading, error };
+  return { candles, latestPrice, loading, error, frameMinutes };
 }
 
 const STRATEGY_INFO: Record<
@@ -605,7 +615,7 @@ async function scanOrderlyRotationMarkets(): Promise<RotationMarketSnapshot> {
     if (!symbols.length) throw new Error("No active Orderly USDC/USDT perpetual markets found");
 
     const to = Math.floor(Date.now() / 1000);
-    const from = to - 30 * 60 * 60;
+    const from = to - FRAME_HISTORY_SECONDS;
     let nextIndex = 0;
     let marketsScanned = 0;
     let candleTime = 0;
@@ -615,7 +625,7 @@ async function scanOrderlyRotationMarkets(): Promise<RotationMarketSnapshot> {
         const market = symbols[nextIndex++];
         try {
           const response = await fetch(
-            `https://api.orderly.org/v1/tv/history?symbol=${encodeURIComponent(market)}&resolution=15&from=${from}&to=${to}`,
+            `https://api.orderly.org/v1/tv/history?symbol=${encodeURIComponent(market)}&resolution=5&from=${from}&to=${to}`,
             { cache: "no-store" },
           );
           if (!response.ok) continue;
@@ -623,11 +633,12 @@ async function scanOrderlyRotationMarkets(): Promise<RotationMarketSnapshot> {
           const length = Math.min(data.t?.length ?? 0, data.o?.length ?? 0, data.h?.length ?? 0,
             data.l?.length ?? 0, data.c?.length ?? 0, data.v?.length ?? 0);
           if (data.s !== "ok" || length < 55) continue;
-          const candles: Candle[] = Array.from({ length }, (_, index) => ({
+          const rawCandles: Candle[] = Array.from({ length }, (_, index) => ({
             t: (data.t![index] ?? 0) * 1000, o: data.o![index] ?? 0,
             h: data.h![index] ?? 0, l: data.l![index] ?? 0,
             c: data.c![index] ?? 0, v: data.v![index] ?? 0,
           })).filter((candle) => candle.t > 0 && candle.c > 0);
+          const candles = resolveFrame(rawCandles, "auto", 2).candles;
           const last = getLastClosedTrendCandleIndex(candles);
           if (last < 50) continue;
           marketsScanned++;
@@ -750,7 +761,7 @@ async function scanOrderlyMarkets(): Promise<SniperMarketSnapshot> {
     }
 
     const to = Math.floor(Date.now() / 1000);
-    const from = to - 30 * 60 * 60;
+    const from = to - FRAME_HISTORY_SECONDS;
     let failedMarkets = 0;
     let candleTime = 0;
     let nextIndex = 0;
@@ -760,7 +771,7 @@ async function scanOrderlyMarkets(): Promise<SniperMarketSnapshot> {
         const symbol = symbols[nextIndex++];
         try {
           const response = await fetch(
-            `https://api.orderly.org/v1/tv/history?symbol=${encodeURIComponent(symbol)}&resolution=15&from=${from}&to=${to}`,
+            `https://api.orderly.org/v1/tv/history?symbol=${encodeURIComponent(symbol)}&resolution=5&from=${from}&to=${to}`,
             { cache: "no-store" },
           );
           if (!response.ok) {
@@ -780,7 +791,7 @@ async function scanOrderlyMarkets(): Promise<SniperMarketSnapshot> {
             throw new Error("Insufficient market history");
           }
 
-          const candles: Candle[] = Array.from({ length }, (_, index) => ({
+          const rawCandles: Candle[] = Array.from({ length }, (_, index) => ({
             t: (data.t![index] ?? 0) * 1000,
             o: data.o![index] ?? 0,
             h: data.h![index] ?? 0,
@@ -788,6 +799,7 @@ async function scanOrderlyMarkets(): Promise<SniperMarketSnapshot> {
             c: data.c![index] ?? 0,
             v: data.v![index] ?? 0,
           })).filter((candle) => candle.t > 0 && candle.c > 0);
+          const candles = resolveFrame(rawCandles, "auto", 2).candles;
           const lastClosed = getLastClosedTrendCandleIndex(candles);
           if (lastClosed < 20) throw new Error("No closed candles available");
 
@@ -862,7 +874,11 @@ function BotSniperEngine({
 }) {
   const hasPosition = !!bot.position;
   const autoScan = bot.params.autoScan !== 0 && bot.params.autoScan !== "0";
-  const feed = useOrderlyFeed(bot.symbol, !autoScan);
+  const feed = useOrderlyFeed(
+    bot.symbol,
+    !autoScan,
+    parseFramePreference(bot.params.frame),
+  );
 
   useEffect(() => {
     if (bot.status !== "running") return;
@@ -1141,7 +1157,11 @@ function BotLiveEngine({
   const { freeCollateral } = useCollateral();
   const symbolInfo = useSymbolInfo(bot.symbol);
   const symbolRules = useOrderlySymbolRules(bot.symbol, symbolInfo?.());
-  const feed = useOrderlyFeed(bot.symbol);
+  const feed = useOrderlyFeed(
+    bot.symbol,
+    true,
+    parseFramePreference(bot.params.frame),
+  );
 
   useEffect(() => {
     if (feed.loading) return;
@@ -1373,21 +1393,24 @@ function BotLiveEngine({
       shouldBuy = decision.buy && buyNotional >= minimumOrderNotional;
       shouldSell = riskExit || decision.sell;
 
-      const stopDistance = atrValue * stopAtr;
+      const stopDistance = costAwareStopDistance(price, atrValue, stopAtr);
 
       if (!pendingOrder && shouldBuy) {
-        const riskBudget = remainingBudget * (bot.strategy === "rotation" ? 0.005 : 0.01);
-        const marginCap = bot.strategy === "rotation" ? 0.15 : 0.25;
+        const sized = computeRiskSizedNotional({
+          budget: remainingBudget,
+          available: availableBudget,
+          riskFraction: bot.strategy === "rotation" ? 0.005 : 0.01,
+          marginShare: bot.strategy === "rotation" ? 0.15 : 0.25,
+          stopFrac: stopDistance / price,
+          leverage,
+          minNotional: minimumOrderNotional,
+        });
+        const qty = getOrderQuantityDown(sized.notional / price, symbolRules);
+        // margin really needed by this order (a minimum-size order can exceed the usual share)
         const trendMarginBudget = Math.min(
-          availableBudget * marginCap,
-          remainingBudget * marginCap,
+          availableBudget,
+          qty * price * marginPerNotional,
         );
-        const maxNotional = trendMarginBudget / marginPerNotional;
-        const rawQuantity =
-          Number.isFinite(stopDistance) && stopDistance > 0
-            ? Math.min(riskBudget / stopDistance, maxNotional / price)
-            : 0;
-        const qty = getOrderQuantityDown(rawQuantity, symbolRules);
         if (qty > 0 && qty * price >= minimumOrderNotional) {
           queueOrder(
             {
@@ -1446,9 +1469,15 @@ function BotLiveEngine({
           triggerPrice: price,
           leverage,
         },
-        bot.strategy === "sniper"
-          ? Math.min(remainingBudget * 0.25, strategyBudget)
-          : buyMarginBudget,
+        Math.min(
+          strategyBudget,
+          Math.max(
+            bot.strategy === "sniper"
+              ? Math.min(remainingBudget * 0.25, strategyBudget)
+              : buyMarginBudget,
+            buyNotional * marginPerNotional,
+          ),
+        ),
       );
     } else if (shouldSell && !pendingOrder && positionRef.current) {
       const position = positionRef.current;
@@ -1570,7 +1599,11 @@ function BotPaperEngine({
     trade?: Omit<TradeLog, "id">,
   ) => void;
 }) {
-  const feed = useOrderlyFeed(bot.symbol);
+  const feed = useOrderlyFeed(
+    bot.symbol,
+    true,
+    parseFramePreference(bot.params.frame),
+  );
   const symbolInfo = useSymbolInfo(bot.symbol);
   const symbolRules = useOrderlySymbolRules(bot.symbol, symbolInfo?.());
   const simulationLeverage = getBotLeverage(bot);
@@ -1660,22 +1693,27 @@ function BotPaperEngine({
         : getTrendDecision(candles, last, false);
 
       if (newClosedCandle && decision.buy) {
-        const stopDistance =
-          atr[last] * normalizeTrendParameter(bot.params.stopAtr, 2);
-        const riskBudget = remainingBudget * (bot.strategy === "rotation" ? 0.005 : 0.01);
-        const marginCap = bot.strategy === "rotation" ? 0.15 : 0.25;
-        const marginPerNotional = 1 / simulationLeverage + BOT_TAKER_FEE_RATE;
-        const maxNotional = (remainingBudget * marginCap) / marginPerNotional;
         const entryPrice = price;
-        const rawQuantity =
-          Number.isFinite(stopDistance) && stopDistance > 0
-            ? Math.min(riskBudget / stopDistance, maxNotional / entryPrice)
-            : 0;
-        const qty = getOrderQuantityDown(rawQuantity, symbolRules);
+        // Stop never tighter than what keeps round-trip costs within the budgeted share of one R.
+        const stopDistance = costAwareStopDistance(
+          entryPrice,
+          atr[last],
+          normalizeTrendParameter(bot.params.stopAtr, 2),
+        );
         const minimumOrderNotional = Math.max(
           symbolRules.min_notional,
           symbolRules.base_min * entryPrice,
         );
+        const sized = computeRiskSizedNotional({
+          budget: remainingBudget,
+          available: remainingBudget,
+          riskFraction: bot.strategy === "rotation" ? 0.005 : 0.01,
+          marginShare: bot.strategy === "rotation" ? 0.15 : 0.25,
+          stopFrac: stopDistance / entryPrice,
+          leverage: simulationLeverage,
+          minNotional: minimumOrderNotional,
+        });
+        const qty = getOrderQuantityDown(sized.notional / entryPrice, symbolRules);
 
         if (qty > 0 && qty * entryPrice >= minimumOrderNotional) {
           position = {
@@ -1756,7 +1794,11 @@ function BotSimulationEngine({
   onPnlUpdate: (botId: string, performance: BotPerformance) => void;
   onMarketDataStatus: (botId: string, status: "ready" | "unavailable") => void;
 }) {
-  const feed = useOrderlyFeed(bot.symbol);
+  const feed = useOrderlyFeed(
+    bot.symbol,
+    true,
+    parseFramePreference(bot.params.frame),
+  );
   const symbolInfo = useSymbolInfo(bot.symbol);
   const symbolRules = useOrderlySymbolRules(bot.symbol, symbolInfo?.());
   const positionRef = useRef<BotPosition | null>(bot.position ?? null);
@@ -2048,6 +2090,7 @@ export default function BotPage() {
   const [sigRsi, setSigRsi] = useState("14");
   const [sigEma, setSigEma] = useState("21");
   const [trendStopAtr, setTrendStopAtr] = useState("2");
+  const [entryFrame, setEntryFrame] = useState("auto");
   const [trendRewardRisk, setTrendRewardRisk] = useState("2.5");
   const [simulationLeverage, setSimulationLeverage] = useState("1");
   const [sniperAutoScan, setSniperAutoScan] = useState(true);
@@ -2081,7 +2124,7 @@ export default function BotPage() {
     }
     return marketOptions.sort((a, b) => a - b);
   })();
-  const currentBotParams: Record<string, string | number> =
+  const baseBotParams: Record<string, string | number> =
     strategy === "rotation"
       ? {
           autoScan: 1,
@@ -2131,6 +2174,10 @@ export default function BotPage() {
                 autoScan: sniperAutoScan ? 1 : 0,
                 leverage: selectedLeverage,
               };
+  const currentBotParams: Record<string, string | number> = {
+    ...baseBotParams,
+    frame: parseFramePreference(entryFrame),
+  };
   const simulationTradeCount = logs.filter(
     (log) =>
       !log.live &&
@@ -3275,21 +3322,6 @@ export default function BotPage() {
                                   : "Connecting to live market data..."}
                             </div>
                           )}
-                          {isRunning &&
-                            !isLive &&
-                            (bot.strategy === "trend" ||
-                              bot.strategy === "rotation") &&
-                            getAllocationNote(bot) && (
-                              <div
-                                style={{
-                                  fontSize: 11,
-                                  color: "#f0b90b",
-                                  marginTop: 4,
-                                }}
-                              >
-                                {getAllocationNote(bot)}
-                              </div>
-                            )}
                         </div>
                       </div>
 
@@ -3676,27 +3708,6 @@ export default function BotPage() {
               <div style={{ marginTop: 5, fontSize: 11, color: "rgba(180,190,210,0.55)" }}>
                 Minimum 10 USDT. Enter any amount above the minimum; each bot uses its own allocation.
               </div>
-              {(() => {
-                const needsFull = strategy === "trend" || strategy === "rotation";
-                const needed = getMinimumAllocationToTrade(
-                  strategy,
-                  selectedLeverage,
-                  minimumOrderNotional > 0 ? minimumOrderNotional : 10,
-                  Number(dcaAmount),
-                );
-                const applies = needsFull || liveMode;
-                if (!applies || !(needed > 0) || Number(investment) >= needed) return null;
-                return (
-                  <div
-                    aria-live="polite"
-                    style={{ fontSize: 11, color: "#f0b90b", marginTop: 4 }}
-                  >
-                    {strategy === "dca"
-                      ? `At ${selectedLeverage}x each DCA buy must be at least $${needed.toFixed(2)} to meet the exchange minimum order.`
-                      : `At ${selectedLeverage}x this bot needs an allocation of about $${Math.ceil(needed)} to open a trade (each position uses a share of it and must reach the minimum order). With less it will stay idle. Raise the allocation or the leverage.`}
-                  </div>
-                );
-              })()}
               {liveMode &&
                 strategy !== "dca" &&
                 strategy !== "sniper" &&
@@ -4109,6 +4120,47 @@ export default function BotPage() {
             </div>
           )}
 
+          <div style={{ marginBottom: 20 }}>
+            <label htmlFor="bot-entry-frame" style={labelStyle}>
+              Entry time frame
+            </label>
+            <select
+              id="bot-entry-frame"
+              value={entryFrame}
+              onChange={(event) => setEntryFrame(event.target.value)}
+              style={{ ...inputStyle }}
+            >
+              <option value="auto">Auto (cost-aware, recommended)</option>
+              <option value="5">5 minutes</option>
+              <option value="15">15 minutes</option>
+              <option value="60">1 hour</option>
+            </select>
+            <div
+              style={{
+                marginTop: 6,
+                fontSize: 11,
+                color: "rgba(180,190,210,0.5)",
+              }}
+            >
+              Auto picks, per market, the shortest frame whose round-trip costs
+              (fees + slippage) stay under 25% of the risk taken per trade, so
+              you get as many signals as costs can pay for. Shorter frames give
+              more signals but a higher break-even win rate.
+            </div>
+            {getEffectiveLeverage(selectedLeverage, Number(investment)) >
+              selectedLeverage && (
+              <div
+                aria-live="polite"
+                style={{ marginTop: 6, fontSize: 11, color: "#f0b90b" }}
+              >
+                Leverage will be raised to{" "}
+                {getEffectiveLeverage(selectedLeverage, Number(investment))}x
+                automatically: a ${Number(investment)} allocation cannot afford
+                the exchange minimum order at {selectedLeverage}x. Position
+                size and risk per trade stay the same.
+              </div>
+            )}
+          </div>
           <div style={{ marginBottom: 20 }}>
             <label htmlFor="bot-leverage" style={labelStyle}>
               Trade Leverage
